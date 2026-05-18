@@ -198,7 +198,12 @@ class RegimeAwareEnsemble:
 # v3.3 — regime classifier (trend / volatile / crisis)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def classify_regimes(hmm) -> dict:
+def classify_regimes(
+    hmm,
+    trend_cap:    float = 0.50,
+    volatile_cap: float = 0.20,
+    crisis_cap:   float = 0.00,    # v3.4: was 0.05 — full kill in crisis regime
+) -> dict:
     """
     Map each HMM regime index to a semantic label and a hard Kelly cap.
 
@@ -207,21 +212,19 @@ def classify_regimes(hmm) -> dict:
       volatile  : high σ
       trend     : low σ
 
+    v3.4: crisis_cap defaults to 0.0 (no trading in crisis regime).  The
+    historical 0.05 cap still let through small wrong-direction positions
+    that accumulated losses across the catastrophic splits.
+
     Returns
     -------
-    dict with:
-      'labels'        : list[str] of length n_regimes
-      'kelly_caps'    : np.ndarray of length n_regimes
-      'sample_weights': np.ndarray (n_regimes, n_regimes) — for regime-specialised
-                        forecaster training.  Row i = weights for forecaster
-                        specialised in regime i.
+    dict with 'labels', 'kelly_caps', 'n_regimes'
     """
     means = hmm.regime_means()                                # (R, F)
     n_regimes = means.shape[0]
     sigmas    = means[:, 1] if means.shape[1] >= 2 else np.full(n_regimes, 0.02)
     smoothed_mu = means[:, 2] if means.shape[1] >= 3 else np.zeros(n_regimes)
 
-    # Vol classification: split into "high" (above median) vs "low"
     sigma_median = float(np.median(sigmas))
     labels: list = []
     kelly_caps  = np.zeros(n_regimes, dtype=np.float32)
@@ -230,13 +233,13 @@ def classify_regimes(hmm) -> dict:
         is_crisis   = is_high_vol and smoothed_mu[k] < -0.003
         if is_crisis:
             labels.append("crisis")
-            kelly_caps[k] = 0.05
+            kelly_caps[k] = crisis_cap
         elif is_high_vol:
             labels.append("volatile")
-            kelly_caps[k] = 0.20
+            kelly_caps[k] = volatile_cap
         else:
             labels.append("trend")
-            kelly_caps[k] = 0.50
+            kelly_caps[k] = trend_cap
 
     return {
         "labels":     labels,

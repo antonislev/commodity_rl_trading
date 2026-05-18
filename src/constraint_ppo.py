@@ -57,17 +57,19 @@ class HybridForecastEnv(gym.Env):
     Wraps a `CommodityTradingEnv` and exposes a compact observation built from
     the regime-aware ensemble forecast plus minimal portfolio state.
 
-    obs (12 dims)
-    -------------
+    obs layout (dynamic, controlled by feature flags)
+    ---------------------------------------------------
       [0]   ensemble μ        — predicted next-day log-return
-      [1]   ensemble σ        — predicted next-day log-return std
-      [2]   Sharpe estimate   — μ / σ, clipped to [-5, +5]
-      [3:7] HMM regime probs  — (P(r_0), P(r_1), P(r_2), P(r_3))
-      [7]   current position
-      [8]   drawdown ∈ [-1, 0]
-      [9]   log_pnl
-      [10]  episode progress ∈ [0, 1]
-      [11]  cost ratio ∈ [0, 0.1]
+      [1]   ensemble σ_eff    — effective volatility (max of σ_ens, σ_garch, floor, …)
+      [2]   Sharpe estimate   — μ / σ_eff, clipped to [-5, +5]
+      [3+]  optional extras   — ood_score, recent_corr, autocorr,
+                                groupthink_risk, rolling_dir_acc  (see __init__ flags)
+      [-8:-5] HMM regime probs  — (P(r_0), …, P(r_{R-1}))
+      [-5]  current position
+      [-4]  drawdown ∈ [-1, 0]
+      [-3]  log_pnl
+      [-2]  episode progress ∈ [0, 1]
+      [-1]  cost ratio ∈ [0, 0.1]
 
     Action: scalar ∈ [-1, +1] (target position).  The base env handles the
     transition cost, position-change limit, etc.
@@ -113,6 +115,15 @@ class HybridForecastEnv(gym.Env):
         use_disagreement_in_sigma: bool  = False,
         use_rolling_vol_in_sigma:  bool  = False,
         rolling_vol_window:        int    = 20,
+        # v3.4 chop attenuation in step()
+        use_chop_attenuation:     bool   = False,
+        chop_slope:               float  = 2.0,
+        chop_intercept:           float  = 0.5,
+        # v3.4 A+C: groupthink risk + rolling directional accuracy
+        use_consensus_danger:     bool   = False,
+        p10_train:                float  = 0.0,   # 10th-pct forecaster disagreement on *train* split; must be pre-computed externally to avoid look-ahead
+        dir_history_window:       int    = 20,    # rolling window for directional accuracy
+        consensus_danger_alpha:   float  = 0.6,   # max kill = 60 %
     ) -> None:
         super().__init__()
         self.base_env = base_env
@@ -144,6 +155,16 @@ class HybridForecastEnv(gym.Env):
         self.use_disagreement_in_sigma  = bool(use_disagreement_in_sigma)
         self.use_rolling_vol_in_sigma   = bool(use_rolling_vol_in_sigma)
         self.rolling_vol_window         = int(rolling_vol_window)
+        # v3.4 chop attenuation
+        self.use_chop_attenuation     = bool(use_chop_attenuation)
+        self.chop_slope               = float(chop_slope)
+        self.chop_intercept           = float(chop_intercept)
+        self._last_chop_scaler:       Optional[float] = None
+        # v3.4 A+C
+        self.use_consensus_danger     = bool(use_consensus_danger)
+        self.p10_train                = float(p10_train)
+        self.dir_history_window       = int(dir_history_window)
+        self.consensus_danger_alpha   = float(consensus_danger_alpha)
 
         # Pre-compute ensemble forecasts for all timesteps
         self._ensemble_pred = ensemble.predict(
@@ -157,12 +178,13 @@ class HybridForecastEnv(gym.Env):
             )
 
         n_regimes = self.regime_probs.shape[1]
-        # v3.3 obs layout (extras placed before regime, in this fixed order):
-        #   ood, recent_corr (reliability), autocorr
+        # v3.4 obs layout (extras placed before regime, in this fixed order):
+        #   ood, recent_corr (reliability), autocorr, groupthink_risk, rolling_dir_acc
         self._n_extra = (
             (1 if self.use_ood_attenuation else 0)
             + (1 if self.use_ewma_corr else 0)
             + (1 if self.use_autocorr_feature else 0)
+            + (2 if self.use_consensus_danger else 0)  # groupthink_risk + rolling_dir_acc
         )
         self._obs_dim = 3 + self._n_extra + n_regimes + 5
         self.observation_space = spaces.Box(
@@ -180,6 +202,11 @@ class HybridForecastEnv(gym.Env):
         self._last_autocorr:     Optional[float] = None
         self._reset_ewma_state()
         self._pending_pred_mu:   Optional[float] = None
+        # v3.4 — A+C diagnostics
+        self._dir_history:             List[bool] = []
+        self._last_groupthink_risk:    float      = 0.0
+        self._last_rolling_dir_acc:    float      = 0.5
+        self._last_danger:             float      = 0.0
 
     def _reset_ewma_state(self) -> None:
         self._ewma_mu  = 0.0
@@ -277,6 +304,50 @@ class HybridForecastEnv(gym.Env):
         # Convert annualised back to daily-scale σ
         return v / np.sqrt(252)
 
+    def _compute_consensus_danger(self, idx: int) -> float:
+        """
+        v3.4 A+C: groupthink risk × rolling directional-accuracy shortfall.
+
+        Fires when:
+          (A) forecasters agree more than usual  — low disagreement vs p10_train
+          (C) the ensemble has been getting direction wrong recently — acc < 50 %
+
+        Returns danger ∈ [0, 1]:
+          0   = safe (forecasters disagree, or they've been right recently)
+          1   = max danger (tight consensus + systematic wrong-direction forecasts)
+
+        Overfitting guardrails
+        ----------------------
+        - p10_train MUST be pre-computed from the *training* split and passed in
+          as a frozen scalar.  If it is 0 (not provided), the method returns 0.
+        - 20-day rolling window avoids both noise (too short) and regime-staleness
+          (too long).
+        - danger is clipped to [0, 1]; multiplied by alpha = 0.6 in step(), so
+          the maximum position kill is 60 % — the position never goes to zero.
+        - The uninformative prior (0.5) means danger = 0 until at least one
+          day of directional history is available.
+        """
+        if self.p10_train <= 0.0:
+            return 0.0  # feature disabled when threshold not provided
+
+        # A: groupthink risk — 1 when all forecasters agree; 0 when they disagree
+        disagreement_t = float(np.std(self.forecast_mus[idx]))
+        groupthink_risk = float(np.exp(-disagreement_t / self.p10_train))
+        self._last_groupthink_risk = groupthink_risk
+
+        # C: rolling directional accuracy (prior = 0.5 → danger = 0 when uninformed)
+        if len(self._dir_history) >= self.dir_history_window:
+            rolling_dir_acc = float(np.mean(self._dir_history[-self.dir_history_window:]))
+        else:
+            rolling_dir_acc = 0.5
+        self._last_rolling_dir_acc = rolling_dir_acc
+
+        # Combined: positive only when acc < 50 % (worse than random)
+        # max(0, …) prevents the formula from rewarding high-accuracy periods
+        danger = groupthink_risk * max(0.0, 1.0 - rolling_dir_acc * 2.0)
+        self._last_danger = float(np.clip(danger, 0.0, 1.0))
+        return self._last_danger
+
     # ── Compact observation builder ───────────────────────────────────────────
 
     def _compact_obs(self) -> np.ndarray:
@@ -312,6 +383,14 @@ class HybridForecastEnv(gym.Env):
         self._last_recent_corr = recent_corr
         self._last_autocorr    = autocorr
 
+        # v3.4 A+C — compute (and cache) groupthink + directional-accuracy danger
+        groupthink_risk = 0.0
+        rolling_dir_acc = 0.5
+        if self.use_consensus_danger:
+            self._compute_consensus_danger(idx)      # updates _last_* slots
+            groupthink_risk = self._last_groupthink_risk
+            rolling_dir_acc = self._last_rolling_dir_acc
+
         env = self.base_env
         peak = max(env.peak_value, 1e-9)
         drawdown = env.portfolio_value / peak - 1.0 if peak > 0 else 0.0
@@ -326,7 +405,8 @@ class HybridForecastEnv(gym.Env):
 
         self._pending_pred_mu = mu
 
-        # Build obs in fixed order: [μ, σ_eff, sharpe, (ood?), (corr?), (autocorr?), regime, portfolio]
+        # Build obs in fixed order:
+        #   [μ, σ_eff, sharpe, (ood?), (corr?), (autocorr?), (groupthink_risk?), (rolling_dir_acc?), regime, portfolio]
         head = [mu, sig_eff, sharpe]
         if self.use_ood_attenuation:
             head.append(ood_score)
@@ -334,6 +414,9 @@ class HybridForecastEnv(gym.Env):
             head.append(recent_corr)
         if self.use_autocorr_feature:
             head.append(autocorr)
+        if self.use_consensus_danger:
+            head.append(groupthink_risk)
+            head.append(rolling_dir_acc)
 
         return np.concatenate([
             np.array(head, dtype=np.float32),
@@ -351,6 +434,11 @@ class HybridForecastEnv(gym.Env):
         self._last_recent_corr = 0.0
         self._reset_ewma_state()
         self._pending_pred_mu = None
+        # v3.4: reset A+C state
+        self._dir_history          = []
+        self._last_groupthink_risk = 0.0
+        self._last_rolling_dir_acc = 0.5
+        self._last_danger          = 0.0
         return self._compact_obs(), self._info()
 
     def step(self, action):
@@ -377,16 +465,44 @@ class HybridForecastEnv(gym.Env):
             ood_mult = 1.0 - self.ood_attenuation_alpha * ood
             action *= ood_mult
 
+        # ── v3.4 chop attenuation: shrink action when market is mean-reverting ──
+        if self.use_chop_attenuation and self.use_autocorr_feature \
+                and self._last_autocorr is not None:
+            chop_scaler = float(np.clip(
+                self.chop_slope * self._last_autocorr + self.chop_intercept,
+                0.0, 1.0,
+            ))
+            action *= chop_scaler
+            self._last_chop_scaler = chop_scaler
+        else:
+            self._last_chop_scaler = 1.0
+
+        # ── v3.4 consensus-danger attenuation (A+C: groupthink + direction) ─
+        # Uses _last_danger cached by _compact_obs() — no look-ahead.
+        # Kill capped at consensus_danger_alpha (default 60 %) so the position
+        # can never reach zero from this signal alone.
+        if self.use_consensus_danger and self._last_danger > 0.0:
+            scaler = float(np.clip(
+                1.0 - self.consensus_danger_alpha * self._last_danger,
+                1.0 - self.consensus_danger_alpha,  # floor = 1 - alpha
+                1.0,
+            ))
+            action *= scaler
+
         # Capture index BEFORE base step (current_step still points at "now")
         idx_now = self.base_env.start_idx + self.base_env.lookback + self.base_env.current_step
 
         _, reward, terminated, truncated, info = self.base_env.step(action)
 
-        # ── v3.2 update EWMA correlation with (predicted_μ_now, realised_ret_now) ──
-        if self.use_ewma_corr and self._pending_pred_mu is not None:
-            if 0 <= idx_now < len(self.base_env.return_arr):
-                r_realised = float(self.base_env.return_arr[idx_now])
+        # ── Post-step: update EWMA correlation and directional-accuracy history ─
+        if self._pending_pred_mu is not None and 0 <= idx_now < len(self.base_env.return_arr):
+            r_realised = float(self.base_env.return_arr[idx_now])
+            if self.use_ewma_corr:
                 self._update_ewma(self._pending_pred_mu, r_realised)
+            # v3.4: record whether the ensemble got the direction right
+            if self.use_consensus_danger and self._pending_pred_mu != 0.0:
+                correct = (self._pending_pred_mu > 0.0) == (r_realised > 0.0)
+                self._dir_history.append(bool(correct))
 
         return self._compact_obs(), reward, terminated, truncated, info
 
@@ -684,3 +800,55 @@ def make_compact_ppo(
         seed          = seed,
         verbose       = verbose,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# v3.4 helper: compute p10_train for consensus-danger feature
+# ─────────────────────────────────────────────────────────────────────────────
+
+def compute_p10_train(
+    forecast_mus_train: np.ndarray,
+    tail_frac: float = 0.2,
+    min_tail: int    = 100,
+) -> float:
+    """
+    Compute the 10th-percentile of cross-forecaster disagreement on the
+    *training* split.  Pass the result as ``p10_train`` to HybridForecastEnv.
+
+    Uses only the last ``tail_frac`` of the training window by default,
+    which corresponds to the deep-net forecasters' early-stop validation
+    slice — predictions there are less in-sample, giving a more realistic
+    disagreement scale than averaging over the entire train set (where
+    overfitting compresses disagreement and biases p10 downward, leaving
+    the A+C consensus-danger feature inert at test time).
+
+    Parameters
+    ----------
+    forecast_mus_train : (T_train, K) ndarray
+        Per-forecaster μ predictions on the training data only.
+        Must NOT include any test/validation data — passing full-sample
+        data introduces look-ahead bias and defeats the guardrail.
+    tail_frac : float, default 0.2
+        Fraction of the tail to use for the disagreement estimate.  0.0
+        disables tail-slicing (uses the full training set).
+    min_tail : int, default 100
+        Minimum tail length in days; smaller tails fall back to the full
+        training window so p10 is computed on enough samples.
+
+    Returns
+    -------
+    float
+        10th-percentile of daily std(forecast_mus) across forecasters
+        within the chosen tail.  A value of 0.0 means p10_train could not
+        be computed (< 2 forecasters or < 5 training days);
+        HybridForecastEnv treats this as "feature off".
+    """
+    arr = np.asarray(forecast_mus_train, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] < 2 or arr.shape[0] < 5:
+        return 0.0
+    if tail_frac > 0.0:
+        n_tail = max(int(arr.shape[0] * tail_frac), min_tail)
+        if n_tail < arr.shape[0]:
+            arr = arr[-n_tail:]
+    daily_std = np.std(arr, axis=1)
+    return float(np.percentile(daily_std, 10))

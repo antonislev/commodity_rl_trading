@@ -237,7 +237,12 @@ class LSTMForecaster(BaseForecaster):
         self.net.eval()
         with th.no_grad():
             preds = self.net(Xt).cpu().numpy()
-        out[self.lookback:self.lookback+N, 0] = preds
+        # Align with XGBoost's "out[t] = pred of ret[t+1]" convention.
+        # Model is trained on features[i..i+L-1] → ret[i+L]; placing preds[i]
+        # at out[i+L-1] makes out[t] = pred of ret[t+1] given features through row t.
+        # Without this shift, deep-net forecasts are off-by-one relative to XGB and
+        # to the env's action→reward timing (action at obs idx t earns ret[t+1]).
+        out[self.lookback - 1:self.lookback - 1 + N, 0] = preds
         return out
 
 
@@ -389,7 +394,12 @@ class TransformerForecaster(BaseForecaster):
         self.net.eval()
         with th.no_grad():
             preds = self.net(Xt).cpu().numpy()
-        out[self.lookback:self.lookback+N, 0] = preds
+        # Align with XGBoost's "out[t] = pred of ret[t+1]" convention.
+        # Model is trained on features[i..i+L-1] → ret[i+L]; placing preds[i]
+        # at out[i+L-1] makes out[t] = pred of ret[t+1] given features through row t.
+        # Without this shift, deep-net forecasts are off-by-one relative to XGB and
+        # to the env's action→reward timing (action at obs idx t earns ret[t+1]).
+        out[self.lookback - 1:self.lookback - 1 + N, 0] = preds
         return out
 
 
@@ -600,7 +610,12 @@ class CNNForecaster(BaseForecaster):
         self.net.eval()
         with th.no_grad():
             preds = self.net(Xt).cpu().numpy()
-        out[self.lookback:self.lookback+N, 0] = preds
+        # Align with XGBoost's "out[t] = pred of ret[t+1]" convention.
+        # Model is trained on features[i..i+L-1] → ret[i+L]; placing preds[i]
+        # at out[i+L-1] makes out[t] = pred of ret[t+1] given features through row t.
+        # Without this shift, deep-net forecasts are off-by-one relative to XGB and
+        # to the env's action→reward timing (action at obs idx t earns ret[t+1]).
+        out[self.lookback - 1:self.lookback - 1 + N, 0] = preds
         return out
 
 
