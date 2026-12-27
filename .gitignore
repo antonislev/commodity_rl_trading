@@ -5,3 +5,4 @@ __pycache__/
 results/smoke/
 *.tmp
 results/demo/
+.claude/

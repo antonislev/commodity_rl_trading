@@ -14,11 +14,11 @@ forecaster ensemble, HMM regime probabilities and risk features.
 | 1 | Remove look-ahead / evaluation bugs, parallel runner, causality tests | done (branch `thesis-final`) |
 | 2 | Leak-free baselines: B&H, momentum, vol-momentum, Standard PPO, v3 — 3 seeds | ready to run |
 | 3 | Skill-calibrated training: out-of-fold forecasts, forecast-skill randomisation, causal skill feature; PPO + SAC | in development |
-| 4 | Statistics (bootstrap CIs, paired tests, deflated Sharpe) and write-up | planned |
+| 4 | Statistics and figures (notebooks 10–11, ready) and write-up | notebooks built, awaiting results |
 
-**All numbers produced before Phase 1 (notebooks 03–08, `HANDOFF.md`,
-`results/legacy/`) are superseded** — they were affected by
-the issues below and are kept only as development history.
+**All numbers produced before Phase 1 (notebooks 03–08, `results/legacy/`)
+are superseded** — they were affected by the issues below and are kept only
+as development history (`docs/development_history.md`).
 
 ## Issues fixed in Phase 1
 
@@ -48,23 +48,29 @@ src/
   ensemble.py        regime-aware forecaster ensemble
   constraint_ppo.py  HybridForecastEnv + Kelly-constrained PPO policy
   pipelines.py       per-split train/eval for every agent (final experiments)
+  analysis.py        Sharpe CIs, PSR/DSR, Ledoit–Wolf tests, tail-risk metrics
+  plotting.py        thesis figure style, fixed colour per model
   ara_ppo_v2.py, callbacks_v2.py   v2 MoE agent (history, used by NB07)
 experiments/
   run_walkforward.py parallel, resumable walk-forward runner
 tests/
   test_causality.py  perturbation tests: future data cannot change time-t inputs
-configs/             env + PPO hyper-parameters (best_env_config.yaml is used)
-data/                raw / processed / features parquet files
-notebooks 01–08      data, features, and the v1 → v2 → v3 development history
+  test_analysis.py   checks of the statistics
+configs/             best_env_config.yaml is used by the final pipeline; the rest by notebooks 03–07
+data/                raw + processed (5 commodities), WTI features, walk-forward splits
+docs/                development_history.md: iterations v1 → v3.5, bug log, references
+notebooks 01–08      data, features, and the development history (guarded: do not re-run)
+10_final_results     results chapter: all tables and figures from results/final/
+11_data_and_method_figures   data + methodology chapter figures
 results/final/       leak-free experiment outputs (Phases 2–3)
-results/legacy/      pre-fix outputs of notebooks 03–09 (development history only)
+results/legacy/      pre-fix numbers of notebooks 04–09 (figures are inside the notebooks)
 ```
 
 ## Reproduce
 
 ```bash
 C:\Python313\python.exe -m pip install -r requirements.txt
-C:\Python313\python.exe -m pytest tests -q                 # causality tests
+C:\Python313\python.exe -m pytest tests -q                 # causality + statistics tests
 C:\Python313\python.exe experiments\run_walkforward.py ^
     --agents buy_hold momentum vol_momentum std_ppo v3_naive --seeds 0 1 2 --workers 7
 ```
@@ -73,6 +79,5 @@ Results: `results/final/<agent>/seed<k>/split<NN>.json` with per-split
 metrics and the full daily test-period return series. A 31-split × 3-seed
 run of the RL agents takes ≈ 10 h on 7 cores (Ryzen 7 5800H).
 
-Do **not** re-run notebooks 01–02 during the experiments: they re-download
-Yahoo data, which can be revised and would change the dataset under the
-results.
+Notebooks 01–08 start with a guard cell, so *Run All* cannot overwrite the
+data or results (01–02 would re-download Yahoo data, which gets revised).
