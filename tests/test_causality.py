@@ -88,8 +88,21 @@ def test_every_test_day_is_traded(data):
     # first test day is already held at 0.5 and every later day at 1.0.
     assert logged["position_held"].iloc[0] == pytest.approx(0.5)
     np.testing.assert_allclose(logged["position_held"].values[1:], 1.0)
+    # P&L uses simple returns (w * r_simple), not log returns
     np.testing.assert_allclose(logged["market_ret"].values,
-                               df.loc[test_days, "log_return"].values, rtol=1e-5, atol=1e-7)
+                               df.loc[test_days, "simple_return"].values, rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(logged["market_ret"].values,
+                               np.expm1(df.loc[test_days, "log_return"].values), rtol=1e-4, atol=1e-6)
+
+
+def test_no_holiday_rows_and_clean_momentum(data):
+    df = data[0]
+    fake = (df["volume"] == 0) & (df["log_return"] == 0) & (df["close"] == df["close"].shift(1))
+    assert not fake.any()
+    assert df.attrs["dropped_holidays"] > 150
+    assert len(df) / ((df.index[-1] - df.index[0]).days / 365.25) < 254
+    # momentum around the negative settle is computed from positive closes only
+    assert df.loc["2020-05-19", "momentum_1m"] > 0
 
 
 def test_env_observation_excludes_future_rows(data):

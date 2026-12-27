@@ -2,7 +2,7 @@
 
 Graduating thesis — Antonis Leveidiotis, University of Piraeus.
 
-Daily WTI crude-oil futures (2005–2024), 33 expanding-window walk-forward
+Daily WTI crude-oil futures (2006–2024; out-of-sample 2009-01 → 2024-06), 33 expanding-window walk-forward
 splits with 6-month test periods (31 evaluated; splits 1–2 have < 3 years of
 training data). An RL agent (PPO, and SAC) sizes positions from a supervised
 forecaster ensemble, HMM regime probabilities and risk features.
@@ -32,6 +32,13 @@ as development history (`docs/development_history.md`).
 | Drawdown termination active at test time | truncated test periods (e.g. B&H 2020: 11 days) |
 | Roll cost only charged on trade days; Sharpe = CAGR / vol | minor cost and metric bias |
 | Ensemble temperature scale and GARCH back-cast used the test window | minor look-ahead |
+| P&L computed as position × **log** return | every long day understated by ≈ σ²/2 (≈ 9 %/yr for WTI), shorts flattered by the same; B&H Sharpe 2009–24: 0.06 → 0.29 after the fix |
+| 179 exchange holidays forward-filled as trading days | fake zero-return days, agents traded on closed days, ≈ 261 rows per "252-day" year |
+| Rule-baseline momentum divided by the −37.63 settle for a month after 2020-04-20 | wrong momentum signs (e.g. 2020-05-19) |
+
+Hyper-parameters and reward weights were tuned in notebook 05 on test years
+2009–2011 (evaluation splits 3–8); notebook 10 reports every headline number
+with and without that window.
 
 Known remaining limitation addressed in Phase 3: PPO and the ensemble are
 trained on **in-sample** forecasts (e.g. XGBoost train corr ≈ 0.8–0.95, test
@@ -77,7 +84,7 @@ C:\Python313\python.exe experiments\run_walkforward.py ^
 
 Results: `results/final/<agent>/seed<k>/split<NN>.json` with per-split
 metrics and the full daily test-period return series. A 31-split × 3-seed
-run of the RL agents takes ≈ 10 h on 7 cores (Ryzen 7 5800H).
+run of the RL agents takes ≈ 9 h on 7 cores (Ryzen 7 5800H).
 
 Notebooks 01–08 start with a guard cell, so *Run All* cannot overwrite the
 data or results (01–02 would re-download Yahoo data, which gets revised).

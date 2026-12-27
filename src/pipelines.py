@@ -85,7 +85,7 @@ def rollout(env, base_env, act: Callable[[np.ndarray], np.ndarray]) -> pd.DataFr
         pos_held = float(base_env.position)
         obs, _, term, trunc, _ = env.step(act(obs))
         rows.append((base_env.df.index[d], pos_held,
-                     float(base_env.return_arr[d]), float(base_env.return_history[-1]),
+                     float(base_env.pnl_arr[d]), float(base_env.return_history[-1]),
                      float(base_env.position)))
         done = term or trunc
     return pd.DataFrame(rows, columns=["date", "position_held", "market_ret",

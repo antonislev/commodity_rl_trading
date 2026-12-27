@@ -12,6 +12,10 @@ r(2020-04-21) = log(10.01 / 18.27) = -60 %.  Simply zeroing both days would
 delete the crash but keep the rebound that follows, biasing long positions
 upward.  Days with a non-positive close are listed in
 ``df.attrs['excluded_days']``.
+
+Also applied: exchange holidays that were forward-filled into the series
+are dropped (``drop_holiday_rows``), and the momentum columns used by the
+rule baselines are recomputed from positive closes (``recompute_momentum``).
 """
 
 from __future__ import annotations
@@ -37,7 +41,37 @@ def load_dataset(
         splits = [{k: pd.Timestamp(v) for k, v in s.items()
                    if k in ("train_start", "train_end", "test_start", "test_end")}
                   for s in json.load(f)]
-    return fix_nonpositive_prices(df), features, splits
+    df = fix_nonpositive_prices(df)
+    df = drop_holiday_rows(df)
+    df = recompute_momentum(df)
+    return df, features, splits
+
+
+def drop_holiday_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop exchange holidays that the raw pipeline inserted as business days
+    with a forward-filled close (volume 0, return 0, close unchanged; ~9 per
+    year: New Year, MLK, Presidents, Good Friday, Memorial, July 4, Labor,
+    Thanksgiving, Christmas).  They are not trading days: keeping them adds
+    fake zero-return days (biasing vol and Sharpe), lets agents trade and pay
+    costs on closed days, and puts ~261 rows in a 252-day year.  The return of
+    the next real day already spans the holiday, so no P&L is lost."""
+    fake = (df["volume"] == 0) & (df["log_return"] == 0) & (df["close"] == df["close"].shift(1))
+    out = df.loc[~fake].copy()
+    out.attrs = dict(df.attrs)
+    out.attrs["dropped_holidays"] = int(fake.sum())
+    return out
+
+
+def recompute_momentum(df: pd.DataFrame) -> pd.DataFrame:
+    """momentum_{1,3,6,12}m (used only by the rule baselines) on real trading
+    days, from the last positive close: the stored values divided by the
+    negative 2020-04-20 settle for a month (e.g. 2020-05-19: -186 %)."""
+    pc = df["close"].where(df["close"] > 0).ffill()
+    for col, n in (("momentum_1m", 21), ("momentum_3m", 63),
+                   ("momentum_6m", 126), ("momentum_12m", 252)):
+        if col in df.columns:
+            df[col] = pc / pc.shift(n) - 1.0
+    return df
 
 
 def fix_nonpositive_prices(df: pd.DataFrame) -> pd.DataFrame:

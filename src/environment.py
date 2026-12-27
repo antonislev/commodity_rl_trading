@@ -40,7 +40,15 @@ class CommodityTradingEnv(gym.Env):
         scaled = self.scaler.transform(df[features].values)
         self.features_arr = np.clip(scaled, -config['clip_obs'], config['clip_obs']).astype(np.float32)
         self.close_arr  = df['close'].values.astype(np.float32)
+        # Log returns: signals / forecasting targets.  Simple returns: P&L.
+        # A position w earns w * simple_return; using log returns as P&L
+        # understates every long day by ~sigma^2/2 (WTI: ~9 %/yr) and hands
+        # shorts the same amount as a free gift.
         self.return_arr = df['log_return'].fillna(0).values.astype(np.float32)
+        if 'simple_return' in df.columns:
+            self.pnl_arr = df['simple_return'].fillna(0).values.astype(np.float32)
+        else:
+            self.pnl_arr = np.expm1(self.return_arr).astype(np.float32)
         obs_dim = self.lookback * self.n_features + 5
         self.observation_space = spaces.Box(
             low=-config['clip_obs'], high=config['clip_obs'],
@@ -89,7 +97,7 @@ class CommodityTradingEnv(gym.Env):
         new_pos = old_pos + delta
         cost = self._compute_cost(old_pos, new_pos)
         data_idx = self.start_idx + self.lookback + self.current_step
-        market_ret = float(self.return_arr[min(data_idx, len(self.return_arr)-1)])
+        market_ret = float(self.pnl_arr[min(data_idx, len(self.pnl_arr)-1)])
         port_ret = old_pos * market_ret - cost
         new_val = self.portfolio_value * (1 + port_ret)
         self.position = new_pos
