@@ -17,7 +17,7 @@ forecaster ensemble, HMM regime probabilities and risk features.
 | 4 | Statistics (bootstrap CIs, paired tests, deflated Sharpe) and write-up | planned |
 
 **All numbers produced before Phase 1 (notebooks 03–08, `HANDOFF.md`,
-`results/` outside `results/final/`) are superseded** — they were affected by
+`results/legacy/`) are superseded** — they were affected by
 the issues below and are kept only as development history.
 
 ## Issues fixed in Phase 1
@@ -56,6 +56,8 @@ tests/
 configs/             env + PPO hyper-parameters (best_env_config.yaml is used)
 data/                raw / processed / features parquet files
 notebooks 01–08      data, features, and the v1 → v2 → v3 development history
+results/final/       leak-free experiment outputs (Phases 2–3)
+results/legacy/      pre-fix outputs of notebooks 03–09 (development history only)
 ```
 
 ## Reproduce
