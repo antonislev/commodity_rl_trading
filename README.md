@@ -26,7 +26,7 @@ the issues below and are kept only as development history.
 |---|---|
 | HMM regime probabilities were *smoothed* (forward–backward) | look-ahead into regime features, ensemble weights and the crisis kill-switch |
 | Test env used the first 60 test days only as lookback | ~46 % of every test window never traded |
-| 2020-04-20/21 (negative settle) returns forward-filled as −8.4 % | fabricated P&L in split 25 |
+| 2020-04-20/21 (negative settle) returns forward-filled as −8.4 % each (real move: −60 %) | wrong P&L in split 25; fixed by booking the move at the next positive settle |
 | Base env observation ended one day before the decision day | Standard PPO handicapped vs. v3 |
 | EWMA reliability compared μ(t→t+1) with the return of day t | reliability/OOD signal measured the wrong thing |
 | Drawdown termination active at test time | truncated test periods (e.g. B&H 2020: 11 days) |

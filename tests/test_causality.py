@@ -50,8 +50,13 @@ def _perturb_after(df, t, cols=None):
 def test_april_2020_returns_not_fabricated(data):
     df = data[0]
     assert df.loc["2020-04-20", "log_return"] == 0.0
-    assert df.loc["2020-04-21", "log_return"] == 0.0
+    # The move across the negative print is booked on the next positive settle
+    assert df.loc["2020-04-21", "log_return"] == pytest.approx(np.log(10.01 / 18.27), abs=1e-4)
     assert np.isfinite(df["log_return"]).all()
+    # Away from the event, returns equal log price changes
+    calc = np.log(df["close"] / df["close"].shift(1))
+    ok = (df["close"] > 0) & (df["close"].shift(1) > 0)
+    np.testing.assert_allclose(df.loc[ok, "log_return"].iloc[1:], calc[ok].iloc[1:], atol=1e-4)
 
 
 @pytest.mark.parametrize("split", [2, SPLIT])
