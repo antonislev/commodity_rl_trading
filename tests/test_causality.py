@@ -1,0 +1,124 @@
+"""
+Look-ahead (causality) tests for the final pipeline.
+
+Core idea: perturb every observation *after* time t and check that nothing
+the agent sees at time t changes.  Run with:
+
+    python -m pytest tests -q
+"""
+
+import io
+import contextlib
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from src.data import load_dataset                      # noqa: E402
+from src.environment import WalkForwardEnvFactory      # noqa: E402
+from src.regime_hmm import RegimeHMM                   # noqa: E402
+
+SPLIT = 15  # 0-based, mid-sample
+
+
+@pytest.fixture(scope="module")
+def data():
+    df, features, splits = load_dataset(ROOT)
+    with open(os.path.join(ROOT, "configs", "best_env_config.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    return df, features, splits, cfg
+
+
+def _perturb_after(df, t, cols=None):
+    out = df.copy()
+    cols = cols or ["log_return", "close"]
+    rng = np.random.default_rng(0)
+    for c in cols:
+        vals = out[c].values.copy()
+        sd = 3.0 * (np.nanstd(vals) + 1e-3)
+        vals[t + 1:] = vals[t + 1:] + rng.normal(0, sd, len(vals) - t - 1)
+        out[c] = vals
+    return out
+
+
+def test_april_2020_returns_not_fabricated(data):
+    df = data[0]
+    assert df.loc["2020-04-20", "log_return"] == 0.0
+    assert df.loc["2020-04-21", "log_return"] == 0.0
+    assert np.isfinite(df["log_return"]).all()
+
+
+@pytest.mark.parametrize("split", [2, SPLIT])
+def test_hmm_filtered_is_causal(data, split):
+    df, _, splits, _ = data
+    sp = splits[split]
+    tr = df[(df.index >= sp["train_start"]) & (df.index < sp["train_end"])]
+    te = df[(df.index >= sp["test_start"]) & (df.index < sp["test_end"])]
+    with contextlib.redirect_stdout(io.StringIO()):
+        hmm = RegimeHMM(n_states=3, random_state=42).fit(tr)
+    t = 40
+    pert = _perturb_after(te, t, ["log_return"])
+    f0 = hmm.predict_proba(te, context=tr)
+    f1 = hmm.predict_proba(pert, context=tr)
+    np.testing.assert_allclose(f0[: t + 1], f1[: t + 1], atol=1e-6)
+
+
+def test_every_test_day_is_traded(data):
+    df, features, splits, cfg = data
+    from src.pipelines import rollout
+    fac = WalkForwardEnvFactory(df, features, splits, cfg)
+    _, test_env, _ = fac.get_split(SPLIT)
+    log = rollout(test_env, test_env, lambda o: np.array([1.0], dtype=np.float32))
+    sp = splits[SPLIT]
+    test_days = df[(df.index >= sp["test_start"]) & (df.index < sp["test_end"])].index
+    logged = log[log.index >= sp["test_start"]]
+    assert list(logged.index) == list(test_days)
+    # Position ramps 0 -> 0.5 -> 1.0 (position_change_limit = 0.5), so the
+    # first test day is already held at 0.5 and every later day at 1.0.
+    assert logged["position_held"].iloc[0] == pytest.approx(0.5)
+    np.testing.assert_allclose(logged["position_held"].values[1:], 1.0)
+    np.testing.assert_allclose(logged["market_ret"].values,
+                               df.loc[test_days, "log_return"].values, rtol=1e-5, atol=1e-7)
+
+
+def test_env_observation_excludes_future_rows(data):
+    df, features, splits, cfg = data
+    fac = WalkForwardEnvFactory(df, features, splits, cfg)
+    _, env, _ = fac.get_split(SPLIT)
+    env.reset(seed=0)
+    for _ in range(10):
+        env.step(np.array([0.5], dtype=np.float32))
+    d = env.start_idx + env.lookback + env.current_step
+    obs0 = env._get_observation()
+    env.features_arr[d + 1:] += 100.0               # corrupt the future
+    obs1 = env._get_observation()
+    np.testing.assert_array_equal(obs0, obs1)
+    env.features_arr[d] += 1.0                      # row d itself IS known
+    assert not np.array_equal(obs0, env._get_observation())
+
+
+@pytest.mark.slow
+def test_forecasts_are_causal(data):
+    """Prediction at row t (which forecasts ret[t+1]) ignores rows > t."""
+    df, features, splits, _ = data
+    from src.forecasters import build_default_forecasters
+    from src.ensemble import stack_forecaster_predictions
+    sp = splits[SPLIT]
+    tr = df[(df.index >= sp["train_start"]) & (df.index < sp["train_end"])].iloc[-600:]
+    te = df[(df.index >= sp["test_start"]) & (df.index < sp["test_end"])]
+    fcs = build_default_forecasters(features, lookback=60, epochs=1, device="cpu")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        for fc in fcs:
+            fc.fit(tr)
+    t = 50
+    pert = _perturb_after(te, t, ["log_return"] + list(features))
+    m0, s0 = stack_forecaster_predictions(fcs, te, context=tr)
+    m1, s1 = stack_forecaster_predictions(fcs, pert, context=tr)
+    np.testing.assert_allclose(m0[: t + 1], m1[: t + 1], atol=1e-6)
+    np.testing.assert_allclose(s0[: t + 1], s1[: t + 1], atol=1e-6)

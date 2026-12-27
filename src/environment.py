@@ -109,13 +109,15 @@ class CommodityTradingEnv(gym.Env):
 
     def _compute_cost(self, old_pos, new_pos):
         trade_size = abs(new_pos - old_pos)
-        if trade_size < 1e-6:
-            return 0.0
-        cost = trade_size * (
-            self.config['commission_per_trade'] +
-            self.config['bid_ask_spread'] +
-            self.config['slippage']
-        )
+        cost = 0.0
+        if trade_size >= 1e-6:
+            cost = trade_size * (
+                self.config['commission_per_trade'] +
+                self.config['bid_ask_spread'] +
+                self.config['slippage']
+            )
+        # Roll cost is paid on any position held through a roll day, not only
+        # when the agent happens to trade that day.
         if self.current_step % 21 == 0 and abs(new_pos) > 0.01:
             cost += abs(new_pos) * self.config['roll_cost']
         return float(cost)
@@ -231,10 +233,17 @@ class CommodityTradingEnv(gym.Env):
     def _check_termination(self):
         if self.peak_value <= 0:
             return True
+        # Evaluation must cover the whole test window: the drawdown stop is a
+        # training device only (it truncated test episodes, e.g. B&H in 2020).
+        if self.mode != 'train' and not self.config.get('terminate_in_test', False):
+            return False
         return (self.portfolio_value / self.peak_value - 1) < self.config['max_drawdown_limit']
 
     def _get_observation(self):
-        start = self.start_idx + self.current_step
+        # The decision at step t happens at the close of row d = start+lookback+t
+        # (that row's return is realised in this step, and the new position
+        # earns row d+1).  Row d is therefore known and included in the window.
+        start = self.start_idx + self.current_step + 1
         end   = start + self.lookback
         end   = min(end, len(self.features_arr))
         start = max(0, end - self.lookback)
@@ -280,7 +289,9 @@ class CommodityTradingEnv(gym.Env):
         n_days    = len(returns)
         ann_ret   = (1 + total_return) ** (252 / n_days) - 1
         ann_vol   = returns.std() * np.sqrt(252)
-        sharpe    = ann_ret / (ann_vol + 1e-10)
+        # Standard annualised Sharpe (rf = 0): mean / std * sqrt(252).
+        sharpe    = returns.mean() / (returns.std() + 1e-12) * np.sqrt(252)
+        sharpe_cagr = ann_ret / (ann_vol + 1e-10)   # legacy definition (NB06-09)
         peak      = np.maximum.accumulate(values)
         dd        = (values - peak) / (peak + 1e-10)
         max_dd    = dd.min()
@@ -294,6 +305,7 @@ class CommodityTradingEnv(gym.Env):
             'ann_return'    : float(ann_ret),
             'ann_vol'       : float(ann_vol),
             'sharpe'        : float(sharpe),
+            'sharpe_cagr'   : float(sharpe_cagr),
             'max_drawdown'  : float(max_dd),
             'calmar'        : float(calmar),
             'sortino'       : float(sortino),
@@ -326,10 +338,19 @@ class WalkForwardEnvFactory:
             (self.df.index >= split['train_start']) &
             (self.df.index <  split['train_end'])
         ].copy()
-        test_df = self.df[
+        # Prepend lookback+1 training rows as pure history so that *every* test
+        # day is traded: step 0 decides at the close of the last training day
+        # and its position earns the first test day.  (Previously the first
+        # `lookback` test rows only filled the window and ~46 % of each test
+        # period was never evaluated.)
+        n_hist = self.config['lookback_window'] + 1
+        test_rows = self.df[
             (self.df.index >= split['test_start']) &
             (self.df.index <  split['test_end'])
-        ].copy()
+        ]
+        test_df = pd.concat([train_df.iloc[-n_hist:], test_rows]).copy()
+        test_df.attrs['test_start'] = split['test_start']
+        hist_df = train_df.iloc[:-n_hist]   # remaining causal context for test
 
         # Use a local feature list — HMM features are split-specific so we don't
         # mutate self.features.
@@ -347,8 +368,10 @@ class WalkForwardEnvFactory:
                 random_state = self.config.get('hmm_seed', 42),
             ).fit(train_df)
 
-            train_probs = hmm.predict_proba(train_df)   # (T_train, K)
-            test_probs  = hmm.predict_proba(test_df)    # (T_test,  K)
+            # Causal (forward-filtered) probabilities; test is filtered with
+            # the training history as context so its first rows are warm.
+            train_probs = hmm.predict_proba(train_df)                    # (T_train, K)
+            test_probs  = hmm.predict_proba(test_df, context=hist_df)    # (T_test,  K)
 
             for i in range(n_states):
                 col = f'regime_hmm_{i}'
@@ -362,10 +385,9 @@ class WalkForwardEnvFactory:
         train_config = dict(self.config)
         min_test_ep  = len(test_df) - self.config['lookback_window']
         min_train_ep = len(train_df) - self.config['lookback_window']
-        if min_test_ep < self.config['episode_length']:
-            if min_test_ep < 20:
-                return None, None, None
-            test_config['episode_length'] = min_test_ep
+        if min_test_ep < 20:
+            return None, None, None
+        test_config['episode_length'] = min_test_ep   # whole test window, always
         if min_train_ep < self.config['episode_length']:
             train_config['episode_length'] = min_train_ep
         train_env = CommodityTradingEnv(train_df, features_used, train_config, 'train', scaler)

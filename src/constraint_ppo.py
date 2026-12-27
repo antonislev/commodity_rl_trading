@@ -275,8 +275,9 @@ class HybridForecastEnv(gym.Env):
         env = self.base_env
         idx = env.start_idx + env.lookback + env.current_step
         # Use realised market returns history (from env's return_arr)
-        lo = max(0, idx - self.autocorr_window)
-        rets = env.return_arr[lo:idx]
+        # Row idx's return is realised at decision time (close of row idx).
+        lo = max(0, idx + 1 - self.autocorr_window)
+        rets = env.return_arr[lo:idx + 1]
         if len(rets) < 5:
             return 0.0
         try:
@@ -296,8 +297,8 @@ class HybridForecastEnv(gym.Env):
         """v3.3 σ floor from recent realised market vol (annualised)."""
         env = self.base_env
         idx = env.start_idx + env.lookback + env.current_step
-        lo = max(0, idx - self.rolling_vol_window)
-        rets = env.return_arr[lo:idx]
+        lo = max(0, idx + 1 - self.rolling_vol_window)
+        rets = env.return_arr[lo:idx + 1]
         if len(rets) < 5:
             return 0.0
         v = float(np.std(rets) * np.sqrt(252))
@@ -495,8 +496,14 @@ class HybridForecastEnv(gym.Env):
         _, reward, terminated, truncated, info = self.base_env.step(action)
 
         # ── Post-step: update EWMA correlation and directional-accuracy history ─
-        if self._pending_pred_mu is not None and 0 <= idx_now < len(self.base_env.return_arr):
-            r_realised = float(self.base_env.return_arr[idx_now])
+        # The μ observed at row idx_now forecasts return_arr[idx_now + 1].  That
+        # return is realised at the close of row idx_now + 1, i.e. exactly when
+        # the next observation is built, so it is causal to use it now.
+        # (Previously return_arr[idx_now] — the already-known *past* return —
+        # was used, so the reliability signal measured the wrong thing.)
+        idx_target = idx_now + 1
+        if self._pending_pred_mu is not None and 0 <= idx_target < len(self.base_env.return_arr):
+            r_realised = float(self.base_env.return_arr[idx_target])
             if self.use_ewma_corr:
                 self._update_ewma(self._pending_pred_mu, r_realised)
             # v3.4: record whether the ensemble got the direction right

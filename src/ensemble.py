@@ -118,6 +118,11 @@ class RegimeAwareEnsemble:
             self._fitted = True
             return self
 
+        # Disagreement scale for the adaptive temperature is frozen here, from
+        # training data, instead of being taken from the (test) array at
+        # predict time, which used the whole future test window.
+        self.disagreement_scale = float(np.median(forecaster_mus[mask].std(axis=1)) + 1e-8)
+
         mu_t = th.from_numpy(forecaster_mus[mask].astype(np.float32))
         rp_t = th.from_numpy(regime_probs[mask].astype(np.float32))
         y_t  = th.from_numpy(target_returns[mask].astype(np.float32))
@@ -138,6 +143,8 @@ class RegimeAwareEnsemble:
         self.logits = logits.detach().clone()
         self._fitted = True
         return self
+
+    disagreement_scale: Optional[float] = None
 
     # ── Prediction ────────────────────────────────────────────────────────────
 
@@ -166,8 +173,8 @@ class RegimeAwareEnsemble:
 
         # v3.3 adaptive temperature: per-timestep disagreement
         disagreement = mu_i.std(axis=-1, keepdims=True)            # (T, 1)
-        # Normalise by median for scale invariance
-        scale = float(np.median(disagreement) + 1e-8)
+        # Normalise by the training-set median (frozen at fit) for scale invariance
+        scale = getattr(self, "disagreement_scale", None) or float(np.median(disagreement) + 1e-8)
         tau = self.base_temp + self.alpha_temp * (disagreement / scale).squeeze(-1)
         tau = np.clip(tau, 0.5, 5.0)                                # (T,)
 
@@ -303,16 +310,26 @@ def kelly_per_regime_from_hmm(
 def stack_forecaster_predictions(
     forecasters: Sequence,
     df: pd.DataFrame,
+    context: Optional[pd.DataFrame] = None,
 ) -> tuple:
     """
     Run all forecasters on df and stack their μ and σ predictions.
 
+    context: optional history immediately preceding ``df``.  Forecasters run
+    over context + df and only the rows of ``df`` are returned, so sequence
+    models have full windows and GARCH's variance recursion starts from the
+    training history instead of back-casting from the test window itself.
+
     Returns (mus, sigmas) both shape (T, K).
     """
+    n = len(df)
+    if context is not None:
+        df = pd.concat([context, df])
+        df = df[~df.index.duplicated(keep="last")]
     mus = []
     sigs = []
     for fc in forecasters:
-        ms = fc.predict_mu_sigma(df)
+        ms = fc.predict_mu_sigma(df)[-n:]
         mus.append(ms[:, 0])
         sigs.append(ms[:, 1])
     return (np.column_stack(mus).astype(np.float32),
