@@ -166,6 +166,11 @@ class HybridForecastEnv(gym.Env):
         self.dir_history_window       = int(dir_history_window)
         self.consensus_danger_alpha   = float(consensus_danger_alpha)
 
+        # Per-day quantities that depend only on market data / forecasts (not on
+        # the agent's actions) are memoised by row index: training revisits each
+        # day ~70 times.  Values are identical to recomputing them.
+        self._memo: Dict[Tuple[str, int], float] = {}
+
         # Pre-compute ensemble forecasts for all timesteps
         self._ensemble_pred = ensemble.predict(
             forecast_mus, forecast_sigmas, regime_probs,
@@ -236,6 +241,13 @@ class HybridForecastEnv(gym.Env):
         c = cov / (np.sqrt(var_mu * var_r) + 1e-10)
         return float(np.clip(c, -1.0, 1.0))
 
+    def _disagreement(self, idx: int) -> float:
+        key = ("dis", idx)
+        v = self._memo.get(key)
+        if v is None:
+            v = self._memo[key] = float(np.std(self.forecast_mus[idx]))
+        return v
+
     def _compute_ood_score(self, idx: int) -> float:
         """
         v3.3 OOD: composite score from forecaster disagreement + reliability decay.
@@ -248,16 +260,17 @@ class HybridForecastEnv(gym.Env):
         exceeds the 90th percentile of training-set disagreement — addressing
         the v3.2 bug where OOD fired constantly.
         """
-        mus_t = self.forecast_mus[idx]
-        disagreement = float(np.std(mus_t))
-
-        if self.ood_p90 is not None and self.ood_p90 > 0:
-            # Sigmoid centred at p90 — fires sharply only on outlier disagreement
-            x = (disagreement - self.ood_p90) / max(self.ood_p90, 1e-6)
-            ood_dis = float(1.0 / (1.0 + np.exp(-3.0 * x)))   # logistic
-        else:
-            # Legacy fallback
-            ood_dis = float(1.0 - np.exp(-disagreement / max(self.ood_threshold, 1e-6)))
+        ood_dis = self._memo.get(("ood", idx))
+        if ood_dis is None:
+            disagreement = self._disagreement(idx)
+            if self.ood_p90 is not None and self.ood_p90 > 0:
+                # Sigmoid centred at p90 — fires sharply only on outlier disagreement
+                x = (disagreement - self.ood_p90) / max(self.ood_p90, 1e-6)
+                ood_dis = float(1.0 / (1.0 + np.exp(-3.0 * x)))   # logistic
+            else:
+                # Legacy fallback
+                ood_dis = float(1.0 - np.exp(-disagreement / max(self.ood_threshold, 1e-6)))
+            self._memo[("ood", idx)] = ood_dis
 
         # Reliability component: when EWMA corr goes negative, forecasts are
         # systematically wrong-direction → treat as OOD-like signal
@@ -274,6 +287,13 @@ class HybridForecastEnv(gym.Env):
         Positive autocorr = trending; near zero or negative = choppy/mean-reverting."""
         env = self.base_env
         idx = env.start_idx + env.lookback + env.current_step
+        v = self._memo.get(("ac", idx))
+        if v is None:
+            v = self._memo[("ac", idx)] = self._autocorr_at(idx)
+        return v
+
+    def _autocorr_at(self, idx: int) -> float:
+        env = self.base_env
         # Use realised market returns history (from env's return_arr)
         # Row idx's return is realised at decision time (close of row idx).
         lo = max(0, idx + 1 - self.autocorr_window)
@@ -297,13 +317,18 @@ class HybridForecastEnv(gym.Env):
         """v3.3 σ floor from recent realised market vol (annualised)."""
         env = self.base_env
         idx = env.start_idx + env.lookback + env.current_step
+        v = self._memo.get(("vol", idx))
+        if v is not None:
+            return v
         lo = max(0, idx + 1 - self.rolling_vol_window)
         rets = env.return_arr[lo:idx + 1]
         if len(rets) < 5:
-            return 0.0
-        v = float(np.std(rets) * np.sqrt(252))
-        # Convert annualised back to daily-scale σ
-        return v / np.sqrt(252)
+            v = 0.0
+        else:
+            # annualised, then back to daily-scale σ (kept for identical rounding)
+            v = float(np.std(rets) * np.sqrt(252)) / np.sqrt(252)
+        self._memo[("vol", idx)] = v
+        return v
 
     def _compute_consensus_danger(self, idx: int) -> float:
         """
@@ -332,7 +357,7 @@ class HybridForecastEnv(gym.Env):
             return 0.0  # feature disabled when threshold not provided
 
         # A: groupthink risk — 1 when all forecasters agree; 0 when they disagree
-        disagreement_t = float(np.std(self.forecast_mus[idx]))
+        disagreement_t = self._disagreement(idx)
         groupthink_risk = float(np.exp(-disagreement_t / self.p10_train))
         self._last_groupthink_risk = groupthink_risk
 
@@ -368,8 +393,7 @@ class HybridForecastEnv(gym.Env):
             sig_eff = max(sig_eff, self.sigma_train_floor)
         # v3.3 new components
         if self.use_disagreement_in_sigma:
-            disagreement = float(np.std(self.forecast_mus[idx]))
-            sig_eff = max(sig_eff, disagreement)
+            sig_eff = max(sig_eff, self._disagreement(idx))
         if self.use_rolling_vol_in_sigma:
             sig_eff = max(sig_eff, self._rolling_realised_vol())
 

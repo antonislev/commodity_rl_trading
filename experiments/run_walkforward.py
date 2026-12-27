@@ -68,8 +68,10 @@ def main():
                 out = os.path.join(args.out, agent, f"seed{seed}", f"split{s + 1:02d}.json")
                 if not os.path.exists(out):
                     jobs.append((agent, s, seed, out))
-    # Long jobs first (later splits have more training data) for better packing
-    jobs.sort(key=lambda j: (j[0] in ("buy_hold", "momentum", "vol_momentum"), -j[1]))
+    # Rule baselines first (seconds), then seed by seed so an interrupted night
+    # still leaves complete seeds; within a seed, long jobs (late splits) first.
+    rules = ("buy_hold", "momentum", "vol_momentum")
+    jobs.sort(key=lambda j: (j[0] not in rules, j[2], -j[1]))
     print(f"{len(jobs)} jobs, {args.workers} workers", flush=True)
 
     t0 = time.time()
