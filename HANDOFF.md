@@ -1,5 +1,12 @@
 # ARA-PPO Thesis Handoff Document
 
+> **SUPERSEDED (2026-12-27).** This document describes the pre-fix state of the
+> project. Its result numbers were affected by look-ahead (smoothed HMM),
+> partial test windows and fabricated April-2020 returns, and they no longer
+> match `results/` either (the saved v3 run has 31 splits, mean Sharpe +0.388).
+> See `README.md` for the current status. Sections 3 (iteration history) and
+> 9 (bug log) remain useful as development history.
+
 **Project**: Adaptive Regime-Aware PPO for WTI Crude Oil Trading
 **Author**: Antonis Leveidiotis, University of Piraeus
 **Final variant**: v3.4 (regime-specialized hybrid with multi-layer risk attenuation)
