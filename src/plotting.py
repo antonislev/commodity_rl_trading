@@ -5,7 +5,9 @@ Thesis figure style.
   model, never its rank).  Palette validated for colour-vision deficiency
   (adjacent CVD ΔE ≥ 9.1, OKLab×100).  Slots 3–5 are below 3:1 contrast on
   white, so lines are always direct-labelled or accompanied by a table.
-* Buy & hold is the reference benchmark: neutral grey, drawn underneath.
+* The two non-learning references are neutrals, so all 8 hues stay for
+  learned/rule models: buy & hold mid grey (drawn underneath), the
+  forecast-Kelly rule (v3 without PPO) dark grey.
 * Hairline solid grid, no top/right spines, one y-axis per panel.
 * Every figure is saved as vector PDF (for LaTeX) and 200-dpi PNG.
 """
@@ -30,6 +32,7 @@ MODEL_COLORS: Dict[str, str] = {
     "skill_sac":    "#008300",   # slot 6 green   — proposed method (Phase 3)
     "oof_ppo":      "#4a3aa7",   # slot 7 violet  — ablation (Phase 3)
     "direct_sharpe": "#e34948",  # slot 8 red     — non-RL optimiser (Phase 3)
+    "kelly_rule":   "#52514e",   # dark neutral — no-learning reference (v3 minus PPO)
     "buy_hold":     "#8a8984",   # neutral reference
 }
 MODEL_LABELS: Dict[str, str] = {
@@ -37,7 +40,7 @@ MODEL_LABELS: Dict[str, str] = {
     "oof_ppo": "OOF-forecast PPO", "direct_sharpe": "Direct Sharpe opt.",
     "v3_naive": "v3 hybrid PPO", "std_ppo": "Standard PPO",
     "vol_momentum": "Vol-targeted momentum", "momentum": "Momentum (1M)",
-    "buy_hold": "Buy & hold",
+    "kelly_rule": "Forecast-Kelly rule (no RL)", "buy_hold": "Buy & hold",
 }
 
 INK, INK_2, INK_3 = "#0b0b0b", "#52514e", "#8a8984"

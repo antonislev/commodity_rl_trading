@@ -15,6 +15,9 @@ Agents
   v3_naive        the NB08 hybrid pipeline (forecasters → HMM → ensemble →
                   constraint PPO + risk layers), forecasts on the training
                   window are in-sample, as in the original thesis code.
+  kelly_rule      the same pipeline with PPO removed: position =
+                  sign(μ) · min(1, regime_cap · |μ/σ²|) through the same risk
+                  layers.  The no-RL ablation: what does PPO add?
 
 Causality guarantees (vs. the original notebooks)
 -------------------------------------------------
@@ -264,13 +267,18 @@ def build_v3_envs(base_train, base_test, features, cfg=V3_CONFIG,
     return h_train, h_test, regime_info, ens, diag
 
 
+def _regime_obs_offset(cfg) -> int:
+    """Index of the first regime probability in the HybridForecastEnv obs:
+    [μ, σ_eff, μ/σ, ood, corr, autocorr, (groupthink, dir_acc), regime…]."""
+    return 3 + 3 + (2 if cfg["consensus_danger"] else 0)
+
+
 def _train_v3_ppo(h_train, regime_info, cfg, timesteps: int, seed: int):
     from src.constraint_ppo import make_compact_ppo
-    n_extra = 3 + (2 if cfg["consensus_danger"] else 0)   # ood, corr, autocorr (+2)
     model = make_compact_ppo(
         h_train, learning_rate=cfg["ppo_lr"], hidden=cfg["ppo_hidden"],
         kelly_fraction=cfg["kelly_frac"], kelly_per_regime=regime_info["kelly_caps"],
-        n_regimes=cfg["hmm_states"], regime_obs_offset=3 + n_extra, detach_kelly=True,
+        n_regimes=cfg["hmm_states"], regime_obs_offset=_regime_obs_offset(cfg), detach_kelly=True,
         gamma=cfg["gamma"], gae_lambda=cfg["gae_lambda"], clip_range=cfg["clip"],
         ent_coef=cfg["ent_coef"], seed=seed, device="cpu", verbose=0,
     )
@@ -278,11 +286,27 @@ def _train_v3_ppo(h_train, regime_info, cfg, timesteps: int, seed: int):
     return model
 
 
+def kelly_rule_policy(regime_info, cfg=V3_CONFIG) -> Callable:
+    """Closed-form counterpart of ConstraintAwareActionNet: direction = sign(μ),
+    magnitude = 1, so action = sign(μ) · clamp(Σ_r p_r cap_r · |μ/σ²|, 0, 1).
+    The env then applies the same vol-target / OOD / chop / consensus layers."""
+    off, R = _regime_obs_offset(cfg), cfg["hmm_states"]
+    caps = np.asarray(regime_info["kelly_caps"], dtype=np.float64)
+
+    def act(obs):
+        mu, sig = float(obs[0]), max(float(obs[1]), 1e-6)
+        p = np.asarray(obs[off:off + R], dtype=np.float64)
+        frac = float(p @ caps / (p.sum() + 1e-8))
+        k = min(max(frac * abs(mu / sig ** 2), 0.0), 1.0)
+        return np.array([np.sign(mu) * k], dtype=np.float32)
+    return act
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Job entry point
 # ─────────────────────────────────────────────────────────────────────────────
 
-AGENTS = ("buy_hold", "momentum", "vol_momentum", "std_ppo", "v3_naive")
+AGENTS = ("buy_hold", "momentum", "vol_momentum", "std_ppo", "v3_naive", "kelly_rule")
 
 
 def run_job(agent: str, split_idx: int, seed: int, project_root: str,
@@ -325,6 +349,11 @@ def run_job(agent: str, split_idx: int, seed: int, project_root: str,
         rec["diagnostics"] = diag
         model = _train_v3_ppo(h_train, rinfo, V3_CONFIG, ts, seed)
         log = rollout(h_test, base_test, lambda o: model.predict(o, deterministic=True)[0])
+    elif agent == "kelly_rule":
+        # Seed only affects the forecasters (no policy is trained).
+        _, h_test, rinfo, _, diag = build_v3_envs(base_train, base_test, features, device=device)
+        rec["diagnostics"] = diag
+        log = rollout(h_test, base_test, kelly_rule_policy(rinfo))
     else:
         raise ValueError(f"unknown agent {agent!r}")
 

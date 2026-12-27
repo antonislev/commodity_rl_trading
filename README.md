@@ -12,7 +12,7 @@ forecaster ensemble, HMM regime probabilities and risk features.
 | Phase | Content | State |
 |---|---|---|
 | 1 | Remove look-ahead / evaluation bugs, parallel runner, causality tests | done (branch `thesis-final`) |
-| 2 | Leak-free baselines: B&H, momentum, vol-momentum, Standard PPO, v3 — 3 seeds | ready to run |
+| 2 | Leak-free baselines: B&H, momentum, vol-momentum, Standard PPO, v3, forecast-Kelly rule (v3 without PPO) — 3 seeds | ready to run |
 | 3 | Skill-calibrated training: out-of-fold forecasts, forecast-skill randomisation, causal skill feature; PPO + SAC | in development |
 | 4 | Statistics and figures (notebooks 10–11, ready) and write-up | notebooks built, awaiting results |
 
@@ -34,6 +34,7 @@ as development history (`docs/development_history.md`).
 | Ensemble temperature scale and GARCH back-cast used the test window | minor look-ahead |
 | P&L computed as position × **log** return | every long day understated by ≈ σ²/2 (≈ 9 %/yr for WTI), shorts flattered by the same; B&H Sharpe 2009–24: 0.06 → 0.29 after the fix |
 | 179 exchange holidays forward-filled as trading days | fake zero-return days, agents traded on closed days, ≈ 261 rows per "252-day" year |
+| Calendar features counted down to unannounced emergency FOMC / OPEC meetings (e.g. 2020-03-03, 2020-03-15) | up to 30 days of look-ahead on those events; rebuilt from scheduled meetings (`src/calendar_events.py`) |
 | Rule-baseline momentum divided by the −37.63 settle for a month after 2020-04-20 | wrong momentum signs (e.g. 2020-05-19) |
 
 Hyper-parameters and reward weights were tuned in notebook 05 on test years
@@ -79,7 +80,7 @@ results/legacy/      pre-fix numbers of notebooks 04–09 (figures are inside th
 C:\Python313\python.exe -m pip install -r requirements.txt
 C:\Python313\python.exe -m pytest tests -q                 # causality + statistics tests
 C:\Python313\python.exe experiments\run_walkforward.py ^
-    --agents buy_hold momentum vol_momentum std_ppo v3_naive --seeds 0 1 2 --workers 7
+    --agents buy_hold momentum vol_momentum std_ppo v3_naive kelly_rule --seeds 0 1 2 --workers 7
 ```
 
 Results: `results/final/<agent>/seed<k>/split<NN>.json` with per-split

@@ -140,3 +140,27 @@ def test_forecasts_are_causal(data):
     m1, s1 = stack_forecaster_predictions(fcs, pert, context=tr)
     np.testing.assert_allclose(m0[: t + 1], m1[: t + 1], atol=1e-6)
     np.testing.assert_allclose(s0[: t + 1], s1[: t + 1], atol=1e-6)
+
+
+def test_calendar_features_ignore_unannounced_meetings(data):
+    df = data[0]
+    # 2020-03-02: the 3 March emergency cut was not known; next known meeting 18 March
+    assert df.loc["2020-03-02", "days_to_fomc_norm"] == pytest.approx(16 / 30)
+    # 2008-01-14: next known FOMC was 30 January, not the 22 January emergency cut
+    assert df.loc["2008-01-14", "days_to_fomc_norm"] == pytest.approx(16 / 30)
+    # 2020-04-01: the 9 April emergency OPEC+ meeting was not yet called
+    assert df.loc["2020-04-01", "opec_meeting_week"] == 0.0
+
+
+def test_kelly_rule_matches_policy_formula():
+    from src.pipelines import kelly_rule_policy, V3_CONFIG, _regime_obs_offset
+    caps = np.array([0.5, 0.2, 0.0], dtype=np.float32)
+    act = kelly_rule_policy({"kelly_caps": caps})
+    off = _regime_obs_offset(V3_CONFIG)
+    obs = np.zeros(off + 3 + 5, dtype=np.float32)
+    obs[0], obs[1] = -0.002, 0.03                      # μ, σ
+    obs[off:off + 3] = [0.5, 0.5, 0.0]
+    expected = -min(0.35 * 0.002 / 0.03 ** 2, 1.0)      # sign(μ) · frac · |μ/σ²|
+    assert act(obs)[0] == pytest.approx(expected, rel=1e-5)
+    obs[off:off + 3] = [0.0, 0.0, 1.0]                 # pure crisis regime → flat
+    assert act(obs)[0] == 0.0

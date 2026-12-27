@@ -42,9 +42,40 @@ def load_dataset(
                    if k in ("train_start", "train_end", "test_start", "test_end")}
                   for s in json.load(f)]
     df = fix_nonpositive_prices(df)
+    df = scheduled_calendar_features(df)
     df = drop_holiday_rows(df)
     df = recompute_momentum(df)
     return df, features, splits
+
+
+def _days_to_next(index: pd.DatetimeIndex, events: pd.DatetimeIndex, cap: int = 30) -> np.ndarray:
+    ev = np.sort(events.values)
+    pos = np.searchsorted(ev, index.values, side="left")        # first event >= date
+    out = np.full(len(index), float(cap))
+    ok = pos < len(ev)
+    days = (ev[pos[ok]] - index.values[ok]) / np.timedelta64(1, "D")
+    out[ok] = np.minimum(days, cap)
+    return out
+
+
+def scheduled_calendar_features(df: pd.DataFrame, events=None) -> pd.DataFrame:
+    """Rebuild the OPEC / FOMC calendar features (same formulas as notebook 02)
+    from meetings that were announced in advance; see src/calendar_events.py.
+    ``events=(opec, fomc)`` overrides the calendars (used by the tests)."""
+    from src.calendar_events import OPEC_SCHEDULED, FOMC_SCHEDULED
+    opec, fomc = events if events is not None else (OPEC_SCHEDULED, FOMC_SCHEDULED)
+    d_opec = _days_to_next(df.index, opec)
+    d_fomc = _days_to_next(df.index, fomc)
+    df["days_to_opec_norm"] = d_opec / 30.0
+    df["days_to_fomc_norm"] = d_fomc / 30.0
+    df["opec_meeting_week"] = (d_opec <= 7).astype(float)
+    df["fomc_meeting_week"] = (d_fomc <= 7).astype(float)
+    expiry = np.clip(22 - np.asarray(df.index.day), 0, 22) / 22.0
+    df["event_pressure"] = ((1 - df["days_to_eia_norm"]) * 0.40
+                            + (1 - df["days_to_opec_norm"]) * 0.35
+                            + (1 - df["days_to_fomc_norm"]) * 0.15
+                            + (1 - expiry) * 0.10).clip(0, 1)
+    return df
 
 
 def drop_holiday_rows(df: pd.DataFrame) -> pd.DataFrame:

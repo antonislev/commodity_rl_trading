@@ -11,7 +11,7 @@ Examples
   python experiments/run_walkforward.py --agents std_ppo v3_naive --splits 16 --timestep-scale 0.02
 
   # full leak-free baselines, 3 seeds, 7 parallel workers
-  python experiments/run_walkforward.py --agents buy_hold momentum vol_momentum std_ppo v3_naive --seeds 0 1 2 --workers 7
+  python experiments/run_walkforward.py --agents buy_hold momentum vol_momentum std_ppo v3_naive kelly_rule --seeds 0 1 2 --workers 7
 """
 
 from __future__ import annotations
