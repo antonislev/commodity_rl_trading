@@ -6,3 +6,4 @@ results/smoke/
 *.tmp
 results/demo/
 .claude/
+*_log.txt

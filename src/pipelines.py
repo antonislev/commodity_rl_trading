@@ -254,14 +254,28 @@ def build_v3_envs(base_train, base_test, features, cfg=V3_CONFIG,
     h_test = HybridForecastEnv(base_test, test_mus, test_sigs, test_rp, ens, **common)
 
     # Diagnostic: forecast skill on train vs test (the "forecast-skill gap")
-    def _skill(mus, df):
-        mu = ens.predict(mus, np.ones_like(mus) * 0.02,
-                         train_rp if df is tr_df else test_rp)[:-1, 0]
-        y = df["log_return"].values[1:]
-        ok = np.isfinite(mu) & (mu != 0)
-        return float(np.corrcoef(mu[ok], y[ok])[0, 1]) if ok.sum() > 10 else float("nan")
-    diag = {"ens_corr_train": _skill(train_mus, tr_df),
-            "ens_corr_test": _skill(test_mus, te_df),
+    # Pairs (μ̂ at close of row d, return of row d+1).  The test frame starts
+    # with `lookback` rows borrowed from the train window, so the test score
+    # starts at row `lookback` — only decisions actually traded out of sample.
+    # Pearson is dominated by a few fat-tail days on WTI, so the rank IC
+    # (Spearman) and directional hit rate are reported alongside it.
+    from scipy.stats import spearmanr
+
+    def _skill(mus, df, rp, start):
+        mu = ens.predict(mus, np.ones_like(mus) * 0.02, rp)[start:-1, 0]
+        y = df["log_return"].values[start + 1:]
+        ok = np.isfinite(mu) & np.isfinite(y) & (mu != 0)
+        if ok.sum() <= 10:
+            return float("nan"), float("nan"), float("nan")
+        m, t = mu[ok], y[ok]
+        nz = t != 0
+        return (float(np.corrcoef(m, t)[0, 1]), float(spearmanr(m, t)[0]),
+                float(np.mean(np.sign(m[nz]) == np.sign(t[nz]))))
+    tr_p, tr_s, tr_h = _skill(train_mus, tr_df, train_rp, 0)
+    te_p, te_s, te_h = _skill(test_mus, te_df, test_rp, base_test.lookback)
+    diag = {"ens_corr_train": tr_p, "ens_corr_test": te_p,
+            "ens_ic_train": tr_s, "ens_ic_test": te_s,
+            "ens_hit_train": tr_h, "ens_hit_test": te_h,
             "regime_labels": regime_info["labels"],
             "ens_weights": ens.regime_weight_matrix().mean(axis=0).round(4).tolist()}
     return h_train, h_test, regime_info, ens, diag
