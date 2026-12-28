@@ -43,7 +43,9 @@ with and without that window.
 
 Known remaining limitation addressed in Phase 3: PPO and the ensemble are
 trained on **in-sample** forecasts (e.g. XGBoost train corr ≈ 0.8–0.95, test
-≈ 0), the "forecast-skill gap".
+≈ 0), the "forecast-skill gap".  Phase 2 ensemble: rank IC 0.26 / hit 58.3 %
+in-sample vs 0.003 / 50.2 % on traded test days, and v3 (Sharpe −0.33) is
+indistinguishable from the no-RL forecast-Kelly rule (−0.29, p = 0.88).
 
 ## Layout
 
