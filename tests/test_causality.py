@@ -164,3 +164,87 @@ def test_kelly_rule_matches_policy_formula():
     assert act(obs)[0] == pytest.approx(expected, rel=1e-5)
     obs[off:off + 3] = [0.0, 0.0, 1.0]                 # pure crisis regime → flat
     assert act(obs)[0] == 0.0
+
+
+# ── Phase 3: skill-calibrated training ───────────────────────────────────────
+
+def test_skill_features_are_causal():
+    """Feature at row t uses pairs (μ_s, r_{s+1}) with s+1 ≤ t only."""
+    from src.skill import skill_features
+    rng = np.random.default_rng(1)
+    T, t = 400, 250
+    mu, r = rng.normal(0, 1e-3, T), rng.normal(0, 2e-2, T)
+    base = skill_features(mu, r)
+    mu2, r2 = mu.copy(), r.copy()
+    mu2[t:] = rng.normal(0, 1e-3, T - t)          # μ_t pairs with r_{t+1}: not yet realised
+    r2[t + 1:] = rng.normal(0, 2e-2, T - t - 1)
+    np.testing.assert_array_equal(base[:t + 1], skill_features(mu2, r2)[:t + 1])
+    # and r_t itself is used at row t (realised at its close)
+    r3 = r.copy(); r3[t] = -r3[t]
+    assert not np.array_equal(base[t], skill_features(mu, r3)[t])
+    # perfect / anti forecasts → ±1 hit feature
+    assert skill_features(np.roll(r, -1), r)[300, 0] == pytest.approx(1.0)
+    assert skill_features(-np.roll(r, -1), r)[300, 0] == pytest.approx(-1.0)
+
+
+def test_oof_forecasters_never_see_their_block(data, monkeypatch):
+    """Each OOF block is predicted by forecasters fitted strictly before it."""
+    import src.forecasters as F
+    from src import skill
+    from src.pipelines import V3_CONFIG
+    df = data[0].iloc[:1500]
+    fits = []
+
+    class Fake:
+        def __init__(self, name): self.name = name
+        def fit(self, d, sample_weights=None):
+            self.last = d.index[-1]; fits.append(self.last); return self
+        def predict_mu_sigma(self, d):
+            out = np.ones((len(d), 2), dtype=np.float32)
+            out[d.index <= self.last] = np.nan    # must never be returned
+            return out
+
+    names = ["lstm", "transformer", "xgboost", "cnn", "garch"]
+    monkeypatch.setattr(F, "build_default_forecasters",
+                        lambda *a, **k: [Fake(n) for n in names])
+    rp = np.full((len(df), 3), 1 / 3)
+    mus, sigs, start = skill.fit_predict_oof(df, data[1], rp, {"labels": ["trend", "volatile", "crisis"]},
+                                             V3_CONFIG, n_folds=4)
+    assert np.isnan(mus[:start]).all()
+    assert np.isfinite(mus[start:]).all() and np.isfinite(sigs[start:]).all()
+    b = skill.oof_boundaries(len(df), 4)
+    assert b[0] == start and b[-1] == len(df)
+    for k, lo in enumerate(b[:-1]):
+        assert all(f == df.index[lo - 1] for f in fits[5 * k:5 * k + 5])
+
+
+def test_skill_env_randomisation_and_layout(data):
+    """Obs = HybridForecastEnv obs + 2 skill features; s = 0 reproduces OOF."""
+    from src.constraint_ppo import HybridForecastEnv
+    from src.ensemble import RegimeAwareEnsemble
+    from src.skill import SkillAwareEnv
+    df, features, splits, cfg = data
+    with contextlib.redirect_stdout(io.StringIO()):
+        tr, _, _ = WalkForwardEnvFactory(df, features, splits, cfg).get_split(SPLIT)
+    T, rng = len(tr.df), np.random.default_rng(0)
+    oof = rng.normal(0, 1e-3, (T, 5)).astype(np.float32)
+    ins = rng.normal(0, 1e-3, (T, 5)).astype(np.float32)
+    sig = np.full((T, 5), 0.02, np.float32)
+    rp = np.full((T, 3), 1 / 3, np.float32)
+    y = np.roll(tr.df["log_return"].values, -1); y[-1] = np.nan
+    ens = RegimeAwareEnsemble(n_regimes=3, n_forecasters=5).fit(oof, rp, y)
+    ref = HybridForecastEnv(tr, oof, sig, rp, ens, use_ewma_corr=True)
+    env = SkillAwareEnv(tr, oof, sig, rp, ens, mus_in_sample=ins, p_zero=0.5, rng_seed=3,
+                        use_ewma_corr=True)
+    assert env.observation_space.shape[0] == ref.observation_space.shape[0] + 2
+    levels = set()
+    for _ in range(20):
+        o, _ = env.reset(seed=0)
+        o_ref, _ = ref.reset(seed=0)
+        levels.add(env.skill_level)
+        if env.skill_level == 0.0:
+            np.testing.assert_allclose(o[:-2], o_ref, rtol=1e-6)
+        else:
+            want = env.skill_level * ins + (1 - env.skill_level) * oof
+            np.testing.assert_allclose(env.forecast_mus, want, rtol=1e-5)
+    assert 0.0 in levels and len(levels) > 3

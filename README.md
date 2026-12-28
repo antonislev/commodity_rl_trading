@@ -47,6 +47,14 @@ trained on **in-sample** forecasts (e.g. XGBoost train corr ≈ 0.8–0.95, test
 in-sample vs 0.003 / 50.2 % on traded test days, and v3 (Sharpe −0.33) is
 indistinguishable from the no-RL forecast-Kelly rule (−0.29, p = 0.88).
 
+**Phase 3 — skill-calibrated training** (`src/skill.py`): (1) expanding-window
+out-of-fold forecasts on the training window, so the ensemble and the agent
+learn from honest forecasts; (2) a causal skill feature (rolling hit rate and
+correlation of μ̂ₜ with rₜ₊₁, warm from the first test day); (3) forecast-skill
+randomisation, μ = s·μ_in-sample + (1−s)·μ_OOF per episode, so the agent must
+learn *conditional* trust.  Agents: `oof_ppo` (1+2, ablation), `skill_ppo` and
+`skill_sac` (1+2+3).  Forecaster fits are cached in `results/cache/oof/`.
+
 ## Layout
 
 ```
@@ -57,6 +65,7 @@ src/
   regime_hmm.py      Gaussian HMM, causal forward filter
   ensemble.py        regime-aware forecaster ensemble
   constraint_ppo.py  HybridForecastEnv + Kelly-constrained PPO policy
+  skill.py           Phase 3: OOF forecasts, skill features, skill randomisation
   pipelines.py       per-split train/eval for every agent (final experiments)
   analysis.py        Sharpe CIs, PSR/DSR, Ledoit–Wolf tests, tail-risk metrics
   plotting.py        thesis figure style, fixed colour per model
@@ -83,6 +92,8 @@ C:\Python313\python.exe -m pip install -r requirements.txt
 C:\Python313\python.exe -m pytest tests -q                 # causality + statistics tests
 C:\Python313\python.exe experiments\run_walkforward.py ^
     --agents buy_hold momentum vol_momentum std_ppo v3_naive kelly_rule --seeds 0 1 2 --workers 7
+C:\Python313\python.exe experiments\run_walkforward.py ^
+    --agents oof_ppo skill_ppo skill_sac --seeds 0 1 2 --workers 7       # Phase 3, ≈ 8–9 h
 ```
 
 Results: `results/final/<agent>/seed<k>/split<NN>.json` with per-split

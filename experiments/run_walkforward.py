@@ -12,6 +12,9 @@ Examples
 
   # full leak-free baselines, 3 seeds, 7 parallel workers
   python experiments/run_walkforward.py --agents buy_hold momentum vol_momentum std_ppo v3_naive kelly_rule --seeds 0 1 2 --workers 7
+
+  # Phase 3: skill-calibrated agents (share cached OOF forecasts)
+  python experiments/run_walkforward.py --agents oof_ppo skill_ppo skill_sac --seeds 0 1 2 --workers 7
 """
 
 from __future__ import annotations
@@ -69,9 +72,12 @@ def main():
                 if not os.path.exists(out):
                     jobs.append((agent, s, seed, out))
     # Rule baselines first (seconds), then seed by seed so an interrupted night
-    # still leaves complete seeds; within a seed, long jobs (late splits) first.
+    # still leaves complete seeds; within a seed, agent by agent (Phase 3 agents
+    # share cached OOF forecasts per split/seed, so the first agent fills the
+    # cache before the others need it), long jobs (late splits) first.
     rules = ("buy_hold", "momentum", "vol_momentum")
-    jobs.sort(key=lambda j: (j[0] not in rules, j[2], -j[1]))
+    order = {a: i for i, a in enumerate(args.agents)}
+    jobs.sort(key=lambda j: (j[0] not in rules, j[2], order[j[0]], -j[1]))
     print(f"{len(jobs)} jobs, {args.workers} workers", flush=True)
 
     t0 = time.time()

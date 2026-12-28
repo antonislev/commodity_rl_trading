@@ -7,3 +7,4 @@ results/smoke/
 results/demo/
 .claude/
 *_log.txt
+results/cache/

@@ -19,6 +19,12 @@ Agents
                   sign(μ) · min(1, regime_cap · |μ/σ²|) through the same risk
                   layers.  The no-RL ablation: what does PPO add?
 
+  Phase 3 (src/skill.py — skill-calibrated training)
+  oof_ppo         v3 constraint-PPO trained on out-of-fold forecasts, with the
+                  causal skill feature (ablation: no skill randomisation)
+  skill_ppo       oof_ppo + forecast-skill randomisation   (proposed)
+  skill_sac       same env as skill_ppo, SAC with an MLP policy (proposed)
+
 Causality guarantees (vs. the original notebooks)
 -------------------------------------------------
   * HMM regime probabilities are forward-filtered (no smoothing).
@@ -320,11 +326,28 @@ def kelly_rule_policy(regime_info, cfg=V3_CONFIG) -> Callable:
 # Job entry point
 # ─────────────────────────────────────────────────────────────────────────────
 
-AGENTS = ("buy_hold", "momentum", "vol_momentum", "std_ppo", "v3_naive", "kelly_rule")
+AGENTS = ("buy_hold", "momentum", "vol_momentum", "std_ppo", "v3_naive", "kelly_rule",
+          "oof_ppo", "skill_ppo", "skill_sac")
+LEARNED = ("std_ppo", "v3_naive", "oof_ppo", "skill_ppo", "skill_sac")
+
+# SAC does one gradient step per env step (PPO: ~12 per 256), so it is far
+# slower per step and far more sample-efficient; it gets a fixed budget.
+SAC_TIMESTEPS = 120_000
+SAC_HPARAMS = dict(learning_rate=3e-4, buffer_size=200_000, batch_size=256, tau=0.005,
+                   gamma=0.97, train_freq=1, gradient_steps=1, learning_starts=5_000,
+                   ent_coef="auto", policy_kwargs=dict(net_arch=[64, 64]))
+
+
+def _train_sac(env, timesteps: int, seed: int):
+    from stable_baselines3 import SAC
+    model = SAC("MlpPolicy", env, seed=seed, device="cpu", verbose=0, **SAC_HPARAMS)
+    model.learn(total_timesteps=timesteps, progress_bar=False)
+    return model
 
 
 def run_job(agent: str, split_idx: int, seed: int, project_root: str,
-            timestep_scale: float = 1.0, device: str = "cpu") -> Optional[Dict[str, Any]]:
+            timestep_scale: float = 1.0, device: str = "cpu",
+            cache_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Train + evaluate one (agent, split, seed).  Returns None if split skipped."""
     import yaml, os
     from src.data import load_dataset
@@ -348,7 +371,7 @@ def run_job(agent: str, split_idx: int, seed: int, project_root: str,
         "agent": agent, "split": split_idx + 1, "seed": seed,
         "train_start": str(sp["train_start"].date()), "test_start": str(sp["test_start"].date()),
         "test_end": str(sp["test_end"].date()), "train_days": train_days,
-        "timesteps": ts if agent in ("std_ppo", "v3_naive") else 0,
+        "timesteps": 0,
     }
     t0 = time.time()
 
@@ -368,8 +391,23 @@ def run_job(agent: str, split_idx: int, seed: int, project_root: str,
         _, h_test, rinfo, _, diag = build_v3_envs(base_train, base_test, features, device=device)
         rec["diagnostics"] = diag
         log = rollout(h_test, base_test, kelly_rule_policy(rinfo))
+    elif agent in ("oof_ppo", "skill_ppo", "skill_sac"):
+        from src.skill import build_skill_envs
+        h_train, h_test, rinfo, diag = build_skill_envs(
+            base_train, base_test, features, V3_CONFIG, randomise=(agent != "oof_ppo"),
+            seed=seed, cache_dir=cache_dir or os.path.join(project_root, "results", "cache", "oof"),
+            cache_key=f"split{split_idx + 1:02d}_seed{seed}", device=device)
+        rec["diagnostics"] = diag
+        if agent == "skill_sac":
+            ts = max(int(SAC_TIMESTEPS * timestep_scale), 2_048)
+            model = _train_sac(h_train, ts, seed)
+        else:
+            model = _train_v3_ppo(h_train, rinfo, V3_CONFIG, ts, seed)
+        log = rollout(h_test, base_test, lambda o: model.predict(o, deterministic=True)[0])
     else:
         raise ValueError(f"unknown agent {agent!r}")
+    if agent in LEARNED:
+        rec["timesteps"] = ts
 
     rec["seconds"] = round(time.time() - t0, 1)
     return _finish(rec, log, sp["test_start"])
