@@ -1,0 +1,3 @@
+benchmark,n_models,best_model,t_stat,p_consistent,p_lower,p_upper_RC
+buy_hold,10,tsmom_12m,0.0,1.0,1.0,1.0
+bh_voltarget,10,buy_hold,1.819780317373994,0.1875,0.5495,0.1875

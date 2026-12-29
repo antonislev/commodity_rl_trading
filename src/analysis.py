@@ -17,6 +17,9 @@ Inference
   dsr                   Deflated Sharpe Ratio (Bailey & López de Prado 2014)
   sharpe_diff_test      Ledoit & Wolf (2008) HAC test for H0: SR_a = SR_b
   holm                  Holm (1979) step-down multiple-testing correction
+  pbo_cscv              Probability of Backtest Overfitting, CSCV (Bailey et al. 2017)
+  spa_test              Hansen (2005) Superior Predictive Ability test
+  model_confidence_set  Hansen, Lunde & Nason (2011) MCS, T_max statistic
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from __future__ import annotations
 import glob
 import json
 import os
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -318,3 +321,113 @@ def conditional_table(daily, agents: Sequence[str], condition: pd.Series,
                          "ann_return": float(r.values[m].mean() * ANN),
                          "exposure": float(np.abs(p.values[m]).mean())})
     return pd.DataFrame(rows)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Data-snooping-robust inference across many strategies
+# ─────────────────────────────────────────────────────────────────────────────
+
+def vol_normalise(R: np.ndarray, target_ann: float = 0.10) -> np.ndarray:
+    """Scale each column to the same (ex-post) volatility, so that a mean-return
+    comparison is a Sharpe comparison.  Presentation/inference device only."""
+    R = np.asarray(R, float)
+    return R / R.std(axis=0, ddof=1) * (target_ann / np.sqrt(ANN))
+
+
+def pbo_cscv(R: np.ndarray, n_blocks: int = 16) -> Dict[str, Any]:
+    """
+    Probability of Backtest Overfitting via Combinatorially Symmetric
+    Cross-Validation (Bailey, Borwein, López de Prado & Zhu 2017).
+
+    R: (T, N) daily returns of N candidate configurations on the same days.
+    For every split of the S blocks into IS/OOS halves, the configuration with
+    the best IS Sharpe is located in the OOS Sharpe ranking; its relative rank
+    ω gives the logit λ = ln(ω / (1-ω)).  PBO = P(λ ≤ 0), i.e. the probability
+    that the IS winner is below the OOS median.
+    """
+    from itertools import combinations
+    R = np.asarray(R, float)
+    T, N = R.shape
+    L = T // n_blocks
+    blocks = [np.arange(i * L, (i + 1) * L) for i in range(n_blocks)]
+    lam, sr_is_best, sr_oos_best = [], [], []
+    for c in combinations(range(n_blocks), n_blocks // 2):
+        is_idx = np.concatenate([blocks[i] for i in c])
+        oos_idx = np.concatenate([blocks[i] for i in range(n_blocks) if i not in c])
+        a, b = R[is_idx], R[oos_idx]
+        sr_is = a.mean(0) / a.std(0, ddof=1)
+        sr_oos = b.mean(0) / b.std(0, ddof=1)
+        k = int(np.argmax(sr_is))
+        rank = stats.rankdata(sr_oos)[k]            # 1 = worst … N = best
+        w = rank / (N + 1)
+        lam.append(np.log(w / (1 - w)))
+        sr_is_best.append(sr_is[k] * np.sqrt(ANN))
+        sr_oos_best.append(sr_oos[k] * np.sqrt(ANN))
+    lam = np.asarray(lam)
+    slope = np.polyfit(sr_is_best, sr_oos_best, 1)[0]
+    return {"pbo": float(np.mean(lam <= 0)), "n_combinations": len(lam), "n_configs": N,
+            "logits": lam, "sr_is_best": np.asarray(sr_is_best),
+            "sr_oos_best": np.asarray(sr_oos_best), "degradation_slope": float(slope),
+            "p_oos_loss": float(np.mean(np.asarray(sr_oos_best) < 0))}
+
+
+def spa_test(perf: np.ndarray, bench: np.ndarray, n_boot: int = 2000,
+             block: float = 21.0, seed: int = 0) -> Dict[str, Any]:
+    """
+    Hansen (2005) Superior Predictive Ability test.
+    H0: no model has higher expected performance than the benchmark.
+    perf: (T, m) per-period performance of m models; bench: (T,).
+    Returns consistent (c), lower (l) and upper (u = White's Reality Check)
+    p-values.
+    """
+    d = np.asarray(perf, float) - np.asarray(bench, float)[:, None]
+    n, m = d.shape
+    dbar = d.mean(0)
+    idx = _stationary_indices(n, n_boot, block, np.random.default_rng(seed))
+    dstar = np.stack([d[i].mean(0) for i in idx])          # (B, m)
+    omega = np.sqrt(n) * dstar.std(0, ddof=1)
+    omega = np.where(omega > 0, omega, 1e-12)
+    t_obs = max(float(np.max(np.sqrt(n) * dbar / omega)), 0.0)
+    thr = -np.sqrt(omega ** 2 / n * 2 * np.log(np.log(n)))
+    g = {"l": np.minimum(dbar, 0), "c": np.where(dbar >= thr, dbar, 0.0), "u": dbar}
+    out = {"t_stat": t_obs, "t_individual": np.sqrt(n) * dbar / omega}
+    for k, gk in g.items():
+        z = dstar - gk                                     # recentred under H0
+        tb = np.maximum(np.max(np.sqrt(n) * z / omega, axis=1), 0.0)
+        out[f"p_{k}"] = float(np.mean(tb >= t_obs))
+    return out
+
+
+def model_confidence_set(loss: np.ndarray, names: Sequence[str], alpha: float = 0.10,
+                         n_boot: int = 2000, block: float = 21.0,
+                         seed: int = 0) -> pd.DataFrame:
+    """
+    Hansen, Lunde & Nason (2011) Model Confidence Set, T_max statistic.
+    loss: (T, m) per-period losses (lower = better).  Returns one row per
+    model with its MCS p-value and whether it is in the (1-alpha) set.
+    """
+    L = np.asarray(loss, float)
+    n, m = L.shape
+    idx = _stationary_indices(n, n_boot, block, np.random.default_rng(seed))
+    Lbar = L.mean(0)
+    Lstar = np.stack([L[i].mean(0) for i in idx])         # (B, m)
+    alive = list(range(m))
+    pvals, order, running = {}, [], 0.0
+    while len(alive) > 1:
+        a = np.array(alive)
+        di = Lbar[a] - Lbar[a].mean()                      # d_i. (relative loss)
+        dstar = Lstar[:, a] - Lstar[:, a].mean(1, keepdims=True)
+        var = ((dstar - di) ** 2).mean(0)
+        t = di / np.sqrt(np.maximum(var, 1e-18))
+        tmax_b = ((dstar - di) / np.sqrt(np.maximum(var, 1e-18))).max(1)
+        p = float(np.mean(tmax_b >= t.max()))
+        running = max(running, p)
+        worst = int(a[np.argmax(t)])
+        pvals[worst] = running
+        order.append(worst)
+        alive.remove(worst)
+    pvals[alive[0]] = 1.0
+    df = pd.DataFrame({"model": list(names), "mean_loss": Lbar,
+                       "mcs_p": [pvals[i] for i in range(m)]})
+    df["in_mcs"] = df.mcs_p >= alpha
+    return df.sort_values("mcs_p", ascending=False).reset_index(drop=True)

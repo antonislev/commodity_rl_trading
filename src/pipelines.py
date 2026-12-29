@@ -142,6 +142,9 @@ def _finish(record: Dict[str, Any], log: pd.DataFrame, test_start) -> Dict[str, 
 # Rule-based baselines
 # ─────────────────────────────────────────────────────────────────────────────
 
+RULES = ("buy_hold", "momentum", "vol_momentum", "tsmom_12m", "bh_voltarget")
+
+
 def _rule_policy(name: str, base_env) -> Callable:
     df = base_env.df
 
@@ -155,6 +158,15 @@ def _rule_policy(name: str, base_env) -> Callable:
         elif name == "vol_momentum":
             vol = max(float(row["realized_vol_21d"]), 0.05)
             pos = float(np.sign(row["momentum_3m"])) * min(1.0, 0.10 / vol)
+        elif name == "tsmom_12m":
+            # Moskowitz, Ooi & Pedersen (2012): sign of the 12-month return,
+            # scaled to a 10 % volatility target (63-day realised vol).
+            vol = max(float(row["realized_vol_63d"]), 0.05)
+            pos = float(np.sign(row["momentum_12m"])) * min(1.0, 0.10 / vol)
+        elif name == "bh_voltarget":
+            # Moreira & Muir (2017) volatility-managed long position, 10 % target.
+            vol = max(float(row["realized_vol_21d"]), 0.05)
+            pos = min(1.0, 0.10 / vol)
         else:
             raise ValueError(name)
         return np.array([pos], dtype=np.float32)
@@ -375,7 +387,7 @@ def run_job(agent: str, split_idx: int, seed: int, project_root: str,
     }
     t0 = time.time()
 
-    if agent in ("buy_hold", "momentum", "vol_momentum"):
+    if agent in RULES:
         log = rollout(base_test, base_test, _rule_policy(agent, base_test))
     elif agent == "std_ppo":
         model = _train_std_ppo(base_train, ts, seed)
