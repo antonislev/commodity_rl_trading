@@ -53,10 +53,59 @@ def test_april_2020_returns_not_fabricated(data):
     # The move across the negative print is booked on the next positive settle
     assert df.loc["2020-04-21", "log_return"] == pytest.approx(np.log(10.01 / 18.27), abs=1e-4)
     assert np.isfinite(df["log_return"]).all()
-    # Away from the event, returns equal log price changes
+    # Away from the event and the roll days, returns equal log price changes
     calc = np.log(df["close"] / df["close"].shift(1))
-    ok = (df["close"] > 0) & (df["close"].shift(1) > 0)
+    ok = (df["close"] > 0) & (df["close"].shift(1) > 0) & (df["is_roll"] == 0)
     np.testing.assert_allclose(df.loc[ok, "log_return"].iloc[1:], calc[ok].iloc[1:], atol=1e-4)
+
+
+def test_roll_adjustment(data):
+    """Roll days follow the CL expiry calendar (~12 a year); on them the return
+    is the investable F1_t / F2_{t-1}; every other day is untouched."""
+    from src.data import load_eia_curve
+    df = data[0]
+    raw, _, _ = load_dataset(ROOT, roll_adjust=False)
+    raw = raw.loc[df.index]
+    years = (df.index[-1] - df.index[0]).days / 365.25
+    assert 11.5 < df["is_roll"].sum() / years < 12.5
+    changed = ~np.isclose(df["log_return"], raw["log_return"], atol=1e-12)
+    assert (df.loc[changed, "is_roll"] == 1).all()
+    f = load_eia_curve(ROOT).reindex(df.index)
+    roll = (df["is_roll"] == 1) & f["F2"].shift(1).notna() & (df["close"] > 0)
+    inv = np.log(df["close"] / f["F2"].shift(1))[roll]
+    assert np.median(np.abs(df.loc[roll, "log_return"] - inv)) < 2e-3
+    # roll-day returns look like ordinary days once the gap is removed
+    r = df["log_return"].abs()
+    assert r[df.is_roll == 1].median() < 1.15 * r[df.is_roll == 0].median()
+
+
+def test_roll_cost_charged_on_roll_days_only(data):
+    df, features, splits, cfg = data
+    fac = WalkForwardEnvFactory(df, features, splits, cfg)
+    _, env, _ = fac.get_split(SPLIT)
+    env.reset(seed=0)
+    env.step(np.array([1.0], dtype=np.float32)); env.step(np.array([1.0], dtype=np.float32))
+    for _ in range(80):
+        d = env.start_idx + env.lookback + env.current_step
+        v0 = env.portfolio_value
+        env.step(np.array([1.0], dtype=np.float32))     # no trading: position stays 1
+        implied_cost = env.pnl_arr[d] - (env.portfolio_value / v0 - 1)
+        expect = cfg["roll_cost"] if env.roll_arr[d] else 0.0
+        assert implied_cost == pytest.approx(expect, abs=1e-6)
+
+
+def test_curve_features_are_causal(data):
+    from src.data import add_curve_features, load_eia_curve
+    df = data[0]
+    curve = load_eia_curve(ROOT)
+    t = df.index[2500]
+    a = add_curve_features(df.copy(), curve)
+    bumped = curve.copy()
+    bumped.loc[bumped.index > t] *= 1.5 + np.random.default_rng(0).random((int((bumped.index > t).sum()), 4))
+    b = add_curve_features(df.copy(), bumped)
+    cols = ["carry_1_2", "slope_1_4", "carry_chg_21d", "regime_curve", "roll_period"]
+    pd.testing.assert_frame_equal(a.loc[:t, cols], b.loc[:t, cols])
+    assert not a.loc[t:, "carry_1_2"].iloc[1:].equals(b.loc[t:, "carry_1_2"].iloc[1:])
 
 
 @pytest.mark.parametrize("split", [2, SPLIT])

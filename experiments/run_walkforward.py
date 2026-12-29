@@ -75,7 +75,7 @@ def main():
     # still leaves complete seeds; within a seed, agent by agent (Phase 3 agents
     # share cached OOF forecasts per split/seed, so the first agent fills the
     # cache before the others need it), long jobs (late splits) first.
-    rules = ("buy_hold", "momentum", "vol_momentum", "tsmom_12m", "bh_voltarget")
+    from src.pipelines import RULES as rules
     order = {a: i for i, a in enumerate(args.agents)}
     jobs.sort(key=lambda j: (j[0] not in rules, j[2], order[j[0]], -j[1]))
     print(f"{len(jobs)} jobs, {args.workers} workers", flush=True)

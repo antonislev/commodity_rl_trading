@@ -14,6 +14,9 @@ on the ~12 roll days a year is restated:
     port_adj_t = port_ret_t - position_t × (R_unadj_t - R_adj_t)
 Evaluation window: 2009-01-03 → 2024-04-05 (the EIA series ends there).
 Caveat: the RL agents were *trained* on rewards that include the roll gaps.
+Since the fix in src/data.py the runs in results/final are trained and
+evaluated on roll-adjusted returns; this script restates the pre-fix runs
+archived in results/prefix_roll.
 
     python experiments/roll_adjustment.py
 writes results/final/tables/roll_adjusted.csv
@@ -27,43 +30,17 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from src import analysis as A                           # noqa: E402
-from src.data import load_dataset                       # noqa: E402
+from src.data import cl_roll_days, load_dataset, load_eia_curve   # noqa: E402
 
-EIA = os.path.join(ROOT, "data", "raw", "eia")
 END = "2024-04-05"
-
-
-def load_eia() -> pd.DataFrame:
-    out = {}
-    for k in (1, 2):
-        d = pd.read_excel(os.path.join(EIA, f"RCLC{k}d.xls"), sheet_name="Data 1", skiprows=2)
-        out[f"F{k}"] = d.set_index(d.columns[0]).iloc[:, 0]
-    f = pd.DataFrame(out)
-    f.index = pd.to_datetime(f.index)
-    return f
-
-
-def roll_days(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    """First trading day after each CL expiry, on the given trading calendar."""
-    out = []
-    s = pd.Series(1, index=days)
-    for (y, m), _ in s.groupby([days.year, days.month]):
-        d25 = pd.Timestamp(y, m, 25)
-        base = d25 if d25 in days else days[days < d25][-1]
-        before = days[days < base]
-        if len(before) < 3:
-            continue
-        nxt = days[days > before[-3]]
-        if len(nxt):
-            out.append(nxt[0])
-    return pd.DatetimeIndex(out)
+PREFIX_DIR = os.path.join(ROOT, "results", "prefix_roll")
 
 
 def roll_gap(df: pd.DataFrame) -> pd.Series:
     """R_unadj - R_adj on roll days (simple returns), 0 elsewhere."""
-    f = load_eia().reindex(df.index)
+    f = load_eia_curve(ROOT).reindex(df.index)
     days = df.index[(df.index >= "2008-06-01") & (df.index <= END)]
-    rd = roll_days(days)
+    rd = cl_roll_days(days)
     r_un = f.F1 / f.F1.shift() - 1
     r_ad = f.F1 / f.F2.shift() - 1
     gap = (r_un - r_ad).where(df.index.isin(rd), 0.0)
@@ -71,9 +48,9 @@ def roll_gap(df: pd.DataFrame) -> pd.Series:
 
 
 def main():
-    df, _, _ = load_dataset(ROOT)
+    df, _, _ = load_dataset(ROOT, roll_adjust=False)
     gap = roll_gap(df)
-    daily, _ = A.load_runs(os.path.join(ROOT, "results", "final"))
+    daily, _ = A.load_runs(PREFIX_DIR)
     rows = []
     for m in daily:
         ret, pos = daily[m]["ret"], daily[m]["pos"]
@@ -91,7 +68,7 @@ def main():
                      "mean_pos_on_rolls": float(p[gap.reindex(ret.index).fillna(0).values != 0].mean())})
     out = pd.DataFrame(rows).set_index("model").sort_values("sharpe_adj", ascending=False)
     out["delta"] = out.sharpe_adj - out.sharpe_unadj
-    out.to_csv(os.path.join(ROOT, "results", "final", "tables", "roll_adjusted.csv"))
+    out.to_csv(os.path.join(PREFIX_DIR, "tables", "roll_adjusted.csv"))
     pd.set_option("display.width", 200)
     print(f"roll days in window: {(gap[(gap.index >= '2009-01-03') & (gap.index <= END)] != 0).sum()}, "
           f"total gap (simple) {gap[gap.index >= '2009-01-03'].sum():+.3f}")

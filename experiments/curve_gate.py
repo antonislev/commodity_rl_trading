@@ -35,36 +35,24 @@ from scipy.stats import spearmanr
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from src import analysis as A                           # noqa: E402
-from src.data import load_dataset                       # noqa: E402
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from roll_adjustment import roll_gap                    # noqa: E402
+from src.data import load_dataset, load_eia_curve       # noqa: E402
 
-EIA = os.path.join(ROOT, "data", "raw", "eia")
 COST = 6e-4
-
-
-def load_eia() -> pd.DataFrame:
-    out = {}
-    for k in (1, 2, 3, 4):
-        d = pd.read_excel(os.path.join(EIA, f"RCLC{k}d.xls"), sheet_name="Data 1", skiprows=2)
-        out[f"F{k}"] = d.set_index(d.columns[0]).iloc[:, 0]
-    f = pd.DataFrame(out)
-    f.index = pd.to_datetime(f.index)
-    return f.where(f > 0)                                 # Apr-2020 negative settle → NaN
 
 
 def main():
     df, _, splits = load_dataset(ROOT)
-    f = load_eia().reindex(df.index).ffill(limit=3)       # same trading calendar, causal fill
+    curve = load_eia_curve(ROOT)
+    f = curve.where(curve > 0).reindex(df.index).ffill(limit=3)   # causal fill
     sig = pd.DataFrame(index=df.index)
     sig["carry_1_2"] = np.log(f.F1 / f.F2) * 12
     sig["slope_1_4"] = np.log(f.F1 / f.F4) * 4
     sig["basis_mom"] = np.log(f.F1 / f.F2).diff(252)
     sig["proxy_carry"] = df["carry_signal_21d"]
-    # Target = investable (roll-adjusted) return: the raw CL=F series jumps by
-    # ln(F2/F1) on each roll, which is mechanically equal to minus the carry
-    # signal and would produce a spurious negative IC.
-    r = np.log1p(np.expm1(df["log_return"]) - roll_gap(df))
+    # Target = investable (roll-adjusted) return, as returned by load_dataset:
+    # the raw CL=F series jumps by ln(F2/F1) on each roll, which is
+    # mechanically minus the carry signal and gives a spurious negative IC.
+    r = df["log_return"]
     y1 = r.shift(-1)                                      # return of day t+1
     y21 = r[::-1].rolling(21).sum()[::-1].shift(-1)       # t+1 … t+21
 

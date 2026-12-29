@@ -2,7 +2,7 @@
 
 Graduating thesis — Antonis Leveidiotis, University of Piraeus.
 
-Daily WTI crude-oil futures (2006–2024; out-of-sample 2009-01 → 2024-06), 33 expanding-window walk-forward
+Daily WTI crude-oil futures (2006 → 2024-04, roll-adjusted with EIA NYMEX contract settles; out-of-sample 2009-01 → 2024-04), 33 expanding-window walk-forward
 splits with 6-month test periods (31 evaluated; splits 1–2 have < 3 years of
 training data). An RL agent (PPO, and SAC) sizes positions from a supervised
 forecaster ensemble, HMM regime probabilities and risk features.

@@ -49,6 +49,7 @@ class CommodityTradingEnv(gym.Env):
             self.pnl_arr = df['simple_return'].fillna(0).values.astype(np.float32)
         else:
             self.pnl_arr = np.expm1(self.return_arr).astype(np.float32)
+        self.roll_arr = df['is_roll'].values.astype(bool) if 'is_roll' in df.columns else None
         obs_dim = self.lookback * self.n_features + 5
         self.observation_space = spaces.Box(
             low=-config['clip_obs'], high=config['clip_obs'],
@@ -98,6 +99,8 @@ class CommodityTradingEnv(gym.Env):
         cost = self._compute_cost(old_pos, new_pos)
         data_idx = self.start_idx + self.lookback + self.current_step
         market_ret = float(self.pnl_arr[min(data_idx, len(self.pnl_arr)-1)])
+        if self.roll_arr is not None and self.roll_arr[min(data_idx, len(self.roll_arr)-1)]:
+            cost += abs(old_pos) * self.config['roll_cost']
         port_ret = old_pos * market_ret - cost
         new_val = self.portfolio_value * (1 + port_ret)
         self.position = new_pos
@@ -124,9 +127,10 @@ class CommodityTradingEnv(gym.Env):
                 self.config['bid_ask_spread'] +
                 self.config['slippage']
             )
-        # Roll cost is paid on any position held through a roll day, not only
-        # when the agent happens to trade that day.
-        if self.current_step % 21 == 0 and abs(new_pos) > 0.01:
+        # Roll cost: charged in step() on the position held through a real
+        # roll day when the frame has 'is_roll' (see src/data.py); otherwise
+        # the legacy approximation (every 21 steps) applies.
+        if self.roll_arr is None and self.current_step % 21 == 0 and abs(new_pos) > 0.01:
             cost += abs(new_pos) * self.config['roll_cost']
         return float(cost)
 

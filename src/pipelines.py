@@ -142,7 +142,7 @@ def _finish(record: Dict[str, Any], log: pd.DataFrame, test_start) -> Dict[str, 
 # Rule-based baselines
 # ─────────────────────────────────────────────────────────────────────────────
 
-RULES = ("buy_hold", "momentum", "vol_momentum", "tsmom_12m", "bh_voltarget")
+RULES = ("buy_hold", "momentum", "vol_momentum", "tsmom_12m", "bh_voltarget", "carry_rule")
 
 
 def _rule_policy(name: str, base_env) -> Callable:
@@ -167,6 +167,11 @@ def _rule_policy(name: str, base_env) -> Callable:
             # Moreira & Muir (2017) volatility-managed long position, 10 % target.
             vol = max(float(row["realized_vol_21d"]), 0.05)
             pos = min(1.0, 0.10 / vol)
+        elif name == "carry_rule":
+            # Term-structure carry (Koijen et al. 2018): long in backwardation,
+            # short in contango, 10 % volatility target (63-day realised vol).
+            vol = max(float(row["realized_vol_63d"]), 0.05)
+            pos = float(np.sign(row["carry_1_2"])) * min(1.0, 0.10 / vol)
         else:
             raise ValueError(name)
         return np.array([pos], dtype=np.float32)

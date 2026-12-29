@@ -35,6 +35,7 @@ MODEL_COLORS: Dict[str, str] = {
     "kelly_rule":   "#52514e",   # dark neutral — no-learning reference (v3 minus PPO)
     "buy_hold":     "#8a8984",   # neutral reference
     "bh_voltarget": "#b9b8b3",   # light neutral — vol-managed buy & hold
+    "carry_rule":   "#9c5a14",   # brown — term-structure carry rule (real EIA curve)
 }
 MODEL_LABELS: Dict[str, str] = {
     "skill_ppo": "Skill-calibrated PPO", "skill_sac": "Skill-calibrated SAC",
@@ -42,7 +43,7 @@ MODEL_LABELS: Dict[str, str] = {
     "v3_naive": "v3 hybrid PPO", "std_ppo": "Standard PPO",
     "vol_momentum": "Vol-targeted momentum", "momentum": "Momentum (1M)",
     "kelly_rule": "Forecast-Kelly rule (no RL)", "buy_hold": "Buy & hold",
-    "bh_voltarget": "Vol-targeted buy & hold",
+    "bh_voltarget": "Vol-targeted buy & hold", "carry_rule": "Carry rule (F1/F2)",
 }
 
 INK, INK_2, INK_3 = "#0b0b0b", "#52514e", "#8a8984"
