@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from src import analysis as A                           # noqa: E402
 
-RULES = {"buy_hold", "momentum", "vol_momentum", "tsmom_12m", "bh_voltarget"}
+from src.pipelines import RULES                      # noqa: E402  (seed-free rule baselines)
 
 
 def main(n_boot: int = 2000, n_blocks: int = 16):
