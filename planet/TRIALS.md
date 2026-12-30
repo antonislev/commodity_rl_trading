@@ -12,6 +12,8 @@ Sharpe ratio and must be reported with any result. Dates are 2026-12-30 unless n
 | 4 | 2026-12-30 | Critic v1: SPEC softmin cuts, slope-only costate TD | Synthetic (prior planets), no market data | Failed on one planet: TD loss → 0.004 but price RMSE ≈ 0.95 price-s.d. (soft slope trained, hard cut used). |
 | 5 | 2026-12-30 | Critic v2: monotone costate on 32 knots | Synthetic | One planet: RMSE 0.033 price-s.d. after 4,500 steps (τ 0.05). Adopted. Amortised run: τ 0.01, 150k steps. |
 | 6 | 2026-12-30 | **Gate A** (pre-registered): pooled 4-week spread change on −z, controls us_dev, carry_level, spread_mr, trend_12m, is_34; 13-week block bootstrap | Curve 2009–2018 (development only) | **FAIL.** coef −0.0017, bootstrap t −1.26 (OLS t −2.86), 4/10 positive years; wrong sign. Model–market spread corr +0.45/+0.46, but the model sits ~0.6 pp/month deeper in contango and varies little (s.d. 0.47 pp). Per the SPEC the project stops here: no retuning, no holdout run. |
+| 7 | 2026-12-30 | Screen before a Cushing-node planet: Gate A regression with raw Cushing seasonal stock deviation as signal (`experiments/planet_cushing_screen.py`); direction pre-registered | Curve + Cushing stocks 2009–2018 | **FAIL.** coef −0.0011, boot t −0.68, 4/10 positive years. Cushing rebuild not attempted. Planet line closed. |
+| 8 | 2026-12-30 | Gate B amortised critic (seed 0), stopped at 80k/150k steps after Gate A failed | Synthetic | Price RMSE plateaued at 0.17–0.19 price-s.d. (target 0.05): not passed. Single-planet 0.033 (trial 5) stands. |
 
 ## Settings changed from the SPEC's *(start)* values
 

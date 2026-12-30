@@ -1,0 +1,8 @@
+step   10000  loss 0.1253  price RMSE / sd: mean 0.301  max 0.660  (721s)
+step   20000  loss 0.0366  price RMSE / sd: mean 0.334  max 0.603  (1401s)
+step   30000  loss 0.0853  price RMSE / sd: mean 0.202  max 0.393  (2080s)
+step   40000  loss 0.0122  price RMSE / sd: mean 0.176  max 0.467  (2760s)
+step   50000  loss 0.0255  price RMSE / sd: mean 0.182  max 0.443  (3447s)
+step   60000  loss 0.0041  price RMSE / sd: mean 0.178  max 0.421  (4089s)
+step   70000  loss 0.0058  price RMSE / sd: mean 0.165  max 0.476  (4454s)
+step   80000  loss 0.0275  price RMSE / sd: mean 0.194  max 0.475  (4798s)

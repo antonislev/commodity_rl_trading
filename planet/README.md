@@ -42,3 +42,6 @@ python experiments/planet.py critic        # Gate B
 `results/planet/gate_a.json` and trial 6 in `TRIALS.md`). As pre-registered, the project stops:
 no trading rules, no SAC arm, no holdout run. The 2019–2024 holdout was never unlocked.
 Gate B (critic vs exact DP) is reported separately as a methods result only.
+Follow-up screen (trial 7): raw Cushing stock deviation in the same regression also fails
+(boot t −0.68, 4/10 years), so the Cushing-node rebuild was not attempted. Gate B stopped at
+80k steps with RMSE ≈ 0.19 price-s.d. (trial 8).
