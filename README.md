@@ -1,104 +1,80 @@
-# Forecast-Conditioned RL Position Sizing for WTI Crude Oil
+# Reinforcement Learning for WTI Crude Oil Trading
 
-Graduating thesis — Antonis Leveidiotis, University of Piraeus.
+Graduating thesis — Antonis Leveidiotis, University of Piraeus. Supervisor: K. Liagkouras.
 
-Daily WTI crude-oil futures (2006 → 2024-04, roll-adjusted with EIA NYMEX contract settles; out-of-sample 2009-01 → 2024-04), 33 expanding-window walk-forward
-splits with 6-month test periods (31 evaluated; splits 1–2 have < 3 years of
-training data). An RL agent (PPO, and SAC) sizes positions from a supervised
-forecaster ensemble, HMM regime probabilities and risk features.
+Daily WTI crude-oil futures, roll-adjusted with EIA NYMEX contract settles. Out of sample
+2009-01 → 2024-04 in 31 expanding-window walk-forward splits (6-month tests), 3 seeds.
+Costs: 6 bp per unit traded + 4 bp per roll.
 
-## Status (2026-12-27)
+## Findings in one table
 
-| Phase | Content | State |
+| Question | Answer | Where |
 |---|---|---|
-| 1 | Remove look-ahead / evaluation bugs, parallel runner, causality tests | done (branch `thesis-final`) |
-| 2 | Leak-free baselines: B&H, momentum, vol-momentum, Standard PPO, v3, forecast-Kelly rule (v3 without PPO) — 3 seeds | ready to run |
-| 3 | Skill-calibrated training: out-of-fold forecasts, forecast-skill randomisation, causal skill feature; PPO + SAC | in development |
-| 4 | Statistics and figures (notebooks 10–11, ready) and write-up | notebooks built, awaiting results |
+| Does the forecast-driven RL agent (ARA-PPO v3) beat buy & hold? | No. Sharpe −0.29 vs 0.16. No model differs significantly from B&H after Holm; SPA p = 0.84, PBO 0.74 | NB10 §1–5, `experiments/snooping_tests.py` |
+| Why? | The forecasters have no out-of-sample skill (rank IC ≈ 0 vs ≈ 0.8 in sample). Earlier "wins" were look-ahead and roll-gap artefacts | NB10 §10–12, `experiments/roll_adjustment.py` |
+| What does work? | Term-structure carry: Sharpe 0.32, max DD −21 % (B&H 0.16, −96 %) | NB10 §1, `experiments/curve_gate.py` |
+| Why does carry work? | Theory of storage: carry pays when stocks are low (Sharpe 0.99 / 0.71 / −0.20 by stock tercile). Stocks explain the curve (t −8.3) but predict nothing beyond it | `experiments/crude_stocks.py` |
+| Can RL find it on its own? | Yes: agents trained only on synthetic markets learn carry (β ≈ 0.76) and reach Sharpe 0.26 on real 1996–2024 | NB10 §14, `experiments/sim2real.py` |
+| Can a structural storage model add an edge? | No. Pre-registered Gate A fails (t −1.26); the 2019–24 holdout was never opened | `planet/README.md` |
 
-**All numbers produced before Phase 1 (notebooks 03–08, `results/legacy/`)
-are superseded** — they were affected by the issues below and are kept only
-as development history (`docs/development_history.md`).
+Every configuration ever run is counted in the deflated Sharpe (`N_TRIALS = 53`, NB10 cell 1),
+including the ones shown only in the appendix tables.
 
-## Issues fixed in Phase 1
+## Thesis chapter → code
 
-| Issue | Effect on old results |
-|---|---|
-| HMM regime probabilities were *smoothed* (forward–backward) | look-ahead into regime features, ensemble weights and the crisis kill-switch |
-| Test env used the first 60 test days only as lookback | ~46 % of every test window never traded |
-| 2020-04-20/21 (negative settle) returns forward-filled as −8.4 % each (real move: −60 %) | wrong P&L in split 25; fixed by booking the move at the next positive settle |
-| Base env observation ended one day before the decision day | Standard PPO handicapped vs. v3 |
-| EWMA reliability compared μ(t→t+1) with the return of day t | reliability/OOD signal measured the wrong thing |
-| Drawdown termination active at test time | truncated test periods (e.g. B&H 2020: 11 days) |
-| Roll cost only charged on trade days; Sharpe = CAGR / vol | minor cost and metric bias |
-| Ensemble temperature scale and GARCH back-cast used the test window | minor look-ahead |
-| P&L computed as position × **log** return | every long day understated by ≈ σ²/2 (≈ 9 %/yr for WTI), shorts flattered by the same; B&H Sharpe 2009–24: 0.06 → 0.29 after the fix |
-| 179 exchange holidays forward-filled as trading days | fake zero-return days, agents traded on closed days, ≈ 261 rows per "252-day" year |
-| Calendar features counted down to unannounced emergency FOMC / OPEC meetings (e.g. 2020-03-03, 2020-03-15) | up to 30 days of look-ahead on those events; rebuilt from scheduled meetings (`src/calendar_events.py`) |
-| Rule-baseline momentum divided by the −37.63 settle for a month after 2020-04-20 | wrong momentum signs (e.g. 2020-05-19) |
+| Chapter | Notebook / script | Output |
+|---|---|---|
+| Data | `01_data_pipeline`, `02_feature_engineering`, `11_data_and_method_figures` | `results/final/figures/fig_data_*` |
+| Method: walk-forward, environment, agents | `src/environment.py`, `src/pipelines.py`, `src/skill.py`, `experiments/run_walkforward.py` | `results/final/<agent>/seed<k>/` |
+| Results: RL vs benchmarks | `10_final_results` §0–13 | `results/final/tables`, `results/final/figures` |
+| Multiple testing | `experiments/snooping_tests.py` | `results/final/tables/{spa,mcs,pbo}.csv` |
+| Carry and storage | `experiments/curve_gate.py`, `experiments/crude_stocks.py` | `results/crude_stocks/` |
+| Sim-to-real | `experiments/sim2real.py`, NB10 §14 | `results/sim2real/` |
+| Structural model (negative result) | `experiments/planet.py`, `src/planet/` | `results/planet/`, `planet/TRIALS.md` |
 
-Hyper-parameters and reward weights were tuned in notebook 05 on test years
-2009–2011 (evaluation splits 3–8); notebook 10 reports every headline number
-with and without that window.
-
-Known remaining limitation addressed in Phase 3: PPO and the ensemble are
-trained on **in-sample** forecasts (e.g. XGBoost train corr ≈ 0.8–0.95, test
-≈ 0), the "forecast-skill gap".  Phase 2 ensemble: rank IC 0.26 / hit 58.3 %
-in-sample vs 0.003 / 50.2 % on traded test days, and v3 (Sharpe −0.33) is
-indistinguishable from the no-RL forecast-Kelly rule (−0.29, p = 0.88).
-
-**Phase 3 — skill-calibrated training** (`src/skill.py`): (1) expanding-window
-out-of-fold forecasts on the training window, so the ensemble and the agent
-learn from honest forecasts; (2) a causal skill feature (rolling hit rate and
-correlation of μ̂ₜ with rₜ₊₁, warm from the first test day); (3) forecast-skill
-randomisation, μ = s·μ_in-sample + (1−s)·μ_OOF per episode, so the agent must
-learn *conditional* trust.  Agents: `oof_ppo` (1+2, ablation), `skill_ppo` and
-`skill_sac` (1+2+3).  Forecaster fits are cached in `results/cache/oof/`.
+**Main text** — buy & hold, TSMOM 12M, carry, ARA-PPO v3, standard PPO, skill-calibrated PPO,
+and the sim-to-real ensemble.
+**Appendix** (`headline_appendix.csv`, `robustness.csv`, `pairwise_sharpe_tests.csv`) — 1M / 3M
+momentum, vol-targeted B&H, Kelly rule, OOF-PPO, skill-SAC, the sim-to-real SAC and PPO
+members, and the stock rules.
 
 ## Layout
 
 ```
-src/
-  data.py            dataset loading + documented data fixes
-  environment.py     CommodityTradingEnv, WalkForwardEnvFactory
-  forecasters.py     LSTM, Transformer, XGBoost, CNN, GARCH
-  regime_hmm.py      Gaussian HMM, causal forward filter
-  ensemble.py        regime-aware forecaster ensemble
-  constraint_ppo.py  HybridForecastEnv + Kelly-constrained PPO policy
-  skill.py           Phase 3: OOF forecasts, skill features, skill randomisation
-  pipelines.py       per-split train/eval for every agent (final experiments)
-  analysis.py        Sharpe CIs, PSR/DSR, Ledoit–Wolf tests, tail-risk metrics
-  plotting.py        thesis figure style, fixed colour per model
-  ara_ppo_v2.py, callbacks_v2.py   v2 MoE agent (history, used by NB07)
-experiments/
-  run_walkforward.py parallel, resumable walk-forward runner
-tests/
-  test_causality.py  perturbation tests: future data cannot change time-t inputs
-  test_analysis.py   checks of the statistics
-configs/             best_env_config.yaml is used by the final pipeline; the rest by notebooks 03–07
-data/                raw + processed (5 commodities), WTI features, walk-forward splits
-docs/                development_history.md: iterations v1 → v3.5, bug log, references
-notebooks 01–08      data, features, and the development history (guarded: do not re-run)
-10_final_results     results chapter: all tables and figures from results/final/
-11_data_and_method_figures   data + methodology chapter figures
-results/final/       leak-free experiment outputs (Phases 2–3)
-results/legacy/      pre-fix numbers of notebooks 04–09 (figures are inside the notebooks)
+src/            data, environment, forecasters, HMM, ensemble, PPO policy, skill, pipelines,
+                analysis (statistics), plotting, sim2real, stocks, planet/
+experiments/    one script per study (see table above)
+tests/          no-look-ahead tests, statistics, sim2real, stocks, planet (pytest)
+configs/        best_env_config.yaml (RL pipeline), features, sim2real, planet
+data/           raw (Yahoo, EIA futures + weekly stocks), processed, features, splits
+results/        final/ (walk-forward), sim2real/, crude_stocks/, planet/, cache/ (not tracked)
+docs/           development_history.md (v1 → v3.5 and the bug log), thesis draft
+archive/        superseded development history: notebooks 03–08, ARA-PPO v2 code,
+                pre-fix results (legacy/), pre-roll-fix runs (prefix_roll/), old configs
+logs/           run logs (not tracked)
 ```
 
 ## Reproduce
 
 ```bash
 C:\Python313\python.exe -m pip install -r requirements.txt
-C:\Python313\python.exe -m pytest tests -q                 # causality + statistics tests
-C:\Python313\python.exe experiments\run_walkforward.py ^
-    --agents buy_hold momentum vol_momentum std_ppo v3_naive kelly_rule --seeds 0 1 2 --workers 7
-C:\Python313\python.exe experiments\run_walkforward.py ^
-    --agents oof_ppo skill_ppo skill_sac --seeds 0 1 2 --workers 7       # Phase 3, ≈ 8–9 h
+C:\Python313\python.exe -m pytest tests -q
+C:\Python313\python.exe experiments\run_walkforward.py --agents buy_hold momentum vol_momentum ^
+    tsmom_12m bh_voltarget carry_rule std_ppo v3_naive kelly_rule oof_ppo skill_ppo skill_sac ^
+    --seeds 0 1 2 --workers 7          # many hours; resumable (finished jobs are skipped)
+C:\Python313\python.exe experiments\snooping_tests.py
+C:\Python313\python.exe experiments\crude_stocks.py
+C:\Python313\python.exe experiments\sim2real.py --help
+C:\Python313\python.exe experiments\planet.py --help
 ```
 
-Results: `results/final/<agent>/seed<k>/split<NN>.json` with per-split
-metrics and the full daily test-period return series. A 31-split × 3-seed
-run of the RL agents takes ≈ 9 h on 7 cores (Ryzen 7 5800H).
+Then run `10_final_results.ipynb`. Notebooks 01–02 have a guard cell: re-running them would
+re-download Yahoo data, which gets revised.
 
-Notebooks 01–08 start with a guard cell, so *Run All* cannot overwrite the
-data or results (01–02 would re-download Yahoo data, which gets revised).
+## Bugs found and fixed (every number above is after the fixes)
+
+Smoothed (two-sided) HMM probabilities; test windows that traded only 54 % of their days; the
+2020-04-20 negative settle; P&L on log instead of simple returns (≈ 9 %/yr bias); 179 holidays
+filled as trading days; calendar features that knew about emergency FOMC/OPEC meetings; and the
+unadjusted CL=F roll gap, which standard PPO had learned to exploit. Details and before/after
+numbers: `docs/development_history.md`, NB10 §10, `archive/results/prefix_roll/tables/roll_adjusted.csv`.

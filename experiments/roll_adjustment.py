@@ -16,7 +16,7 @@ Evaluation window: 2009-01-03 → 2024-04-05 (the EIA series ends there).
 Caveat: the RL agents were *trained* on rewards that include the roll gaps.
 Since the fix in src/data.py the runs in results/final are trained and
 evaluated on roll-adjusted returns; this script restates the pre-fix runs
-archived in results/prefix_roll.
+archived in archive/results/prefix_roll.
 
     python experiments/roll_adjustment.py
 writes results/final/tables/roll_adjusted.csv
@@ -33,7 +33,7 @@ from src import analysis as A                           # noqa: E402
 from src.data import cl_roll_days, load_dataset, load_eia_curve   # noqa: E402
 
 END = "2024-04-05"
-PREFIX_DIR = os.path.join(ROOT, "results", "prefix_roll")
+PREFIX_DIR = os.path.join(ROOT, "archive", "results", "prefix_roll")
 
 
 def roll_gap(df: pd.DataFrame) -> pd.Series:

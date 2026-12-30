@@ -63,7 +63,7 @@ def load_dataset(
     roll_adjust: bool = True,
 ) -> Tuple[pd.DataFrame, List[str], List[dict]]:
     """Return (df, feature_list, splits) with data fixes applied.
-    ``roll_adjust=False`` reproduces the pre-fix dataset (results/prefix_roll)."""
+    ``roll_adjust=False`` reproduces the pre-fix dataset (archive/results/prefix_roll)."""
     feat_dir = os.path.join(project_root, "data", "features")
     df = pd.read_parquet(os.path.join(feat_dir, f"{commodity}_features.parquet"))
     with open(os.path.join(feat_dir, "feature_config.json")) as f:
