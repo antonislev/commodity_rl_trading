@@ -1,0 +1,61 @@
+# Sim-to-real carry agent: design frozen BEFORE any real test-period data is
+# shown to an agent (commit this file first; do not tune against the test).
+#
+# Real data: EIA NYMEX WTI contracts 1-4 (data/raw/eia), investable
+# (roll-adjusted) front-month returns.
+calibration: {start: "1985-01-02", end: "1995-12-29"}   # generator fit + sanity checks only
+test:        {start: "1996-01-02", end: "2024-04-05"}   # one-shot, zero-shot evaluation
+subwindows:
+  thesis_oos: ["2009-01-03", "2024-04-05"]             # same window as the walk-forward runs
+
+generator:
+  n_regimes: 3
+  hmm_seed: 0
+  warmup_days: 260            # feature history before the first decision
+  episode_days: 252
+  roll_every: 21              # synthetic roll days (roll cost charged on them)
+  randomisation:
+    premium_beta: [-0.5, 1.5]   # E[r_t+1] = beta * carry_t / 252 (+ drift); beta = 1: full roll yield
+    premium_zero_prob: 0.25     # worlds with no carry premium at all
+    drift_ann: [-0.05, 0.05]
+    vol_mult: [0.6, 1.8]
+    t_dof: [3.0, 10.0]
+    duration_mult: [0.5, 2.0]   # regime persistence
+    carry_mean_shift: [-0.15, 0.15]
+    carry_vol_mult: [0.7, 1.5]
+    jump_rate_ann: [0.0, 3.0]
+    jump_mean: -0.01
+    jump_sd: 0.06
+    cost_mult: [0.5, 2.0]
+
+env:
+  cost_per_unit: 0.0006         # 6 bp per unit traded (as in the main environment)
+  roll_cost: 0.0004
+  position_change_limit: 0.5
+  vol_target: 0.10              # action a in [-1,1] is in risk units: position = a * min(1, 0.10 / vol_63d)
+  risk_aversion: 2.0            # reward = 100 * (E[pnl] - gamma/2 * E[pnl^2]); gamma = 2 ~ half Kelly
+  reward: expected_utility      # uses the simulator's true conditional moments (variance reduction;
+                                # the policy itself only sees observable features)
+
+agents:
+  ppo:
+    timesteps: 2000000
+    n_envs: 8
+    n_steps: 512
+    batch_size: 256
+    learning_rate: 0.0003
+    gamma: 0.9
+    gae_lambda: 0.95
+    ent_coef: 0.0
+    net_arch: [64, 64]
+  sac:
+    timesteps: 400000
+    n_envs: 4
+    learning_rate: 0.0003
+    gamma: 0.9
+    batch_size: 256
+    buffer_size: 400000
+    net_arch: [64, 64]
+  seeds: [0, 1, 2]
+
+baselines: [buy_hold, carry_rule, tsmom_12m]

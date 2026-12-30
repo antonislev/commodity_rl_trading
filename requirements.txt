@@ -1,0 +1,15 @@
+# Tested with Python 3.13.3 (C:\Python313\python.exe)
+torch==2.6.0            # CUDA 12.4 build optional; experiments run on CPU
+stable-baselines3==2.7.1
+gymnasium==1.2.3
+hmmlearn==0.3.3
+xgboost==3.2.0
+arch==8.0.0
+numpy
+pandas
+pyarrow
+scipy
+scikit-learn
+pyyaml
+matplotlib
+pytest

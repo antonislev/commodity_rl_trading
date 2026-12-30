@@ -1,0 +1,27 @@
+until 2003: 1500 valid, kept 24, dist best 37.6 median kept 49.5  (439s)
+            data      se  kept median
+mean      0.9458  0.0098       1.0000
+sd        0.0470  0.0029       0.0498
+ac4       0.8567  0.0293       0.8764
+ac13      0.5708  0.0861       0.4514
+ac52      0.1827  0.1622       0.1387
+sd_dchg   0.0133  0.0010       0.0130
+seas_amp  0.0605  0.0108       0.0388
+         eps      h0      h1  kappa_lo  kappa_knee  kappa_hi     rho   sigma  sigma_obs  m_scale
+mean  1.3545  0.0021  0.0226    0.7240      1.1489    1.4643  0.9292  0.0084     0.0061   1.9513
+min   0.4201  0.0007  0.0027    0.5710      1.0563    1.2880  0.8574  0.0032     0.0036   1.1171
+max   3.9201  0.0040  0.0494    0.8453      1.2913    1.6813  0.9910  0.0185     0.0089   2.9772
+until 2004: 1500 valid, kept 24, dist best 48.6 median kept 56.7  (451s)
+until 2005: 1500 valid, kept 24, dist best 30.8 median kept 42.4  (458s)
+until 2006: 1500 valid, kept 24, dist best 12.5 median kept 24.2  (466s)
+until 2007: 1500 valid, kept 24, dist best 6.6 median kept 20.7  (479s)
+2008: exists
+until 2009: 1500 valid, kept 24, dist best 4.7 median kept 14.1  (478s)
+until 2010: 1500 valid, kept 24, dist best 2.9 median kept 17.8  (495s)
+until 2011: 1500 valid, kept 24, dist best 2.0 median kept 16.8  (466s)
+until 2012: 1500 valid, kept 24, dist best 7.3 median kept 20.9  (460s)
+until 2013: 1500 valid, kept 24, dist best 2.8 median kept 21.3  (464s)
+until 2014: 1500 valid, kept 24, dist best 7.5 median kept 25.0  (466s)
+until 2015: 1500 valid, kept 24, dist best 4.1 median kept 15.6  (459s)
+until 2016: 1500 valid, kept 24, dist best 6.2 median kept 18.0  (477s)
+until 2017: 1500 valid, kept 24, dist best 8.2 median kept 17.4  (478s)

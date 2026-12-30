@@ -118,6 +118,11 @@ class RegimeAwareEnsemble:
             self._fitted = True
             return self
 
+        # Disagreement scale for the adaptive temperature is frozen here, from
+        # training data, instead of being taken from the (test) array at
+        # predict time, which used the whole future test window.
+        self.disagreement_scale = float(np.median(forecaster_mus[mask].std(axis=1)) + 1e-8)
+
         mu_t = th.from_numpy(forecaster_mus[mask].astype(np.float32))
         rp_t = th.from_numpy(regime_probs[mask].astype(np.float32))
         y_t  = th.from_numpy(target_returns[mask].astype(np.float32))
@@ -138,6 +143,8 @@ class RegimeAwareEnsemble:
         self.logits = logits.detach().clone()
         self._fitted = True
         return self
+
+    disagreement_scale: Optional[float] = None
 
     # ── Prediction ────────────────────────────────────────────────────────────
 
@@ -166,8 +173,8 @@ class RegimeAwareEnsemble:
 
         # v3.3 adaptive temperature: per-timestep disagreement
         disagreement = mu_i.std(axis=-1, keepdims=True)            # (T, 1)
-        # Normalise by median for scale invariance
-        scale = float(np.median(disagreement) + 1e-8)
+        # Normalise by the training-set median (frozen at fit) for scale invariance
+        scale = getattr(self, "disagreement_scale", None) or float(np.median(disagreement) + 1e-8)
         tau = self.base_temp + self.alpha_temp * (disagreement / scale).squeeze(-1)
         tau = np.clip(tau, 0.5, 5.0)                                # (T,)
 
@@ -198,7 +205,12 @@ class RegimeAwareEnsemble:
 # v3.3 — regime classifier (trend / volatile / crisis)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def classify_regimes(hmm) -> dict:
+def classify_regimes(
+    hmm,
+    trend_cap:    float = 0.50,
+    volatile_cap: float = 0.20,
+    crisis_cap:   float = 0.00,    # v3.4: was 0.05 — full kill in crisis regime
+) -> dict:
     """
     Map each HMM regime index to a semantic label and a hard Kelly cap.
 
@@ -207,21 +219,19 @@ def classify_regimes(hmm) -> dict:
       volatile  : high σ
       trend     : low σ
 
+    v3.4: crisis_cap defaults to 0.0 (no trading in crisis regime).  The
+    historical 0.05 cap still let through small wrong-direction positions
+    that accumulated losses across the catastrophic splits.
+
     Returns
     -------
-    dict with:
-      'labels'        : list[str] of length n_regimes
-      'kelly_caps'    : np.ndarray of length n_regimes
-      'sample_weights': np.ndarray (n_regimes, n_regimes) — for regime-specialised
-                        forecaster training.  Row i = weights for forecaster
-                        specialised in regime i.
+    dict with 'labels', 'kelly_caps', 'n_regimes'
     """
     means = hmm.regime_means()                                # (R, F)
     n_regimes = means.shape[0]
     sigmas    = means[:, 1] if means.shape[1] >= 2 else np.full(n_regimes, 0.02)
     smoothed_mu = means[:, 2] if means.shape[1] >= 3 else np.zeros(n_regimes)
 
-    # Vol classification: split into "high" (above median) vs "low"
     sigma_median = float(np.median(sigmas))
     labels: list = []
     kelly_caps  = np.zeros(n_regimes, dtype=np.float32)
@@ -230,13 +240,13 @@ def classify_regimes(hmm) -> dict:
         is_crisis   = is_high_vol and smoothed_mu[k] < -0.003
         if is_crisis:
             labels.append("crisis")
-            kelly_caps[k] = 0.05
+            kelly_caps[k] = crisis_cap
         elif is_high_vol:
             labels.append("volatile")
-            kelly_caps[k] = 0.20
+            kelly_caps[k] = volatile_cap
         else:
             labels.append("trend")
-            kelly_caps[k] = 0.50
+            kelly_caps[k] = trend_cap
 
     return {
         "labels":     labels,
@@ -300,16 +310,26 @@ def kelly_per_regime_from_hmm(
 def stack_forecaster_predictions(
     forecasters: Sequence,
     df: pd.DataFrame,
+    context: Optional[pd.DataFrame] = None,
 ) -> tuple:
     """
     Run all forecasters on df and stack their μ and σ predictions.
 
+    context: optional history immediately preceding ``df``.  Forecasters run
+    over context + df and only the rows of ``df`` are returned, so sequence
+    models have full windows and GARCH's variance recursion starts from the
+    training history instead of back-casting from the test window itself.
+
     Returns (mus, sigmas) both shape (T, K).
     """
+    n = len(df)
+    if context is not None:
+        df = pd.concat([context, df])
+        df = df[~df.index.duplicated(keep="last")]
     mus = []
     sigs = []
     for fc in forecasters:
-        ms = fc.predict_mu_sigma(df)
+        ms = fc.predict_mu_sigma(df)[-n:]
         mus.append(ms[:, 0])
         sigs.append(ms[:, 1])
     return (np.column_stack(mus).astype(np.float32),

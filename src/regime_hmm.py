@@ -185,15 +185,53 @@ class RegimeHMM:
         self._fitted = True
         return self
 
-    def predict_proba(self, df: pd.DataFrame) -> np.ndarray:
+    def predict_proba(
+        self,
+        df: pd.DataFrame,
+        causal: bool = True,
+        context: Optional[pd.DataFrame] = None,
+    ) -> np.ndarray:
         """
-        Return (T, n_states) array of regime posterior probabilities.
-        Sums to 1.0 across each row.
+        Return (T, n_states) array of regime probabilities.  Rows sum to 1.
+
+        causal=True (default) returns *filtered* probabilities P(s_t | x_1..x_t)
+        from the forward pass only.  hmmlearn's own predict_proba returns
+        *smoothed* probabilities P(s_t | x_1..x_T), which use future
+        observations and therefore leak look-ahead into any backtest.
+
+        context: optional history immediately preceding ``df`` (e.g. the
+        training window).  The filter runs over context + df so the first
+        rows of ``df`` start from a warm state; only rows for ``df`` are
+        returned.
         """
         if not self._fitted:
             raise RuntimeError("RegimeHMM.fit() must be called before predict_proba()")
+        n = len(df)
+        if context is not None:
+            df = pd.concat([context, df])
+            df = df[~df.index.duplicated(keep="last")]
         X = self._features(df)
-        return self.hmm.predict_proba(X).astype(np.float32)
+        if isinstance(self.hmm, _UniformHMMFallback):
+            probs = self.hmm.predict_proba(X)
+        elif causal:
+            probs = self._forward_filter(X)
+        else:
+            probs = self.hmm.predict_proba(X)
+        return probs[-n:].astype(np.float32)
+
+    def _forward_filter(self, X: np.ndarray) -> np.ndarray:
+        """Normalised forward recursion (log-space) → filtered state probs."""
+        from scipy.special import logsumexp
+        m = self.hmm
+        frame_ll = m._compute_log_likelihood(X)                 # (T, K)
+        log_T = np.log(np.maximum(m.transmat_, 1e-300))
+        out = np.empty_like(frame_ll)
+        a = np.log(np.maximum(m.startprob_, 1e-300)) + frame_ll[0]
+        out[0] = a - logsumexp(a)
+        for t in range(1, len(X)):
+            a = logsumexp(out[t - 1][:, None] + log_T, axis=0) + frame_ll[t]
+            out[t] = a - logsumexp(a)
+        return np.exp(out)
 
     def regime_means(self) -> np.ndarray:
         """Return (n_states, 2) array of regime means [μ_return, μ_vol]."""

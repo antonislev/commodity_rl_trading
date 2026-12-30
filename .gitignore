@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+results/smoke/
+*.tmp
+results/demo/
+.claude/
+*_log.txt
+results/cache/

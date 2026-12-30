@@ -1,0 +1,3 @@
+benchmark,n_models,best_model,t_stat,p_consistent,p_lower,p_upper_RC
+buy_hold,11,carry_rule,0.34555894826335304,0.837,0.8445,0.837
+bh_voltarget,11,buy_hold,1.4756002828552042,0.3115,0.633,0.3115

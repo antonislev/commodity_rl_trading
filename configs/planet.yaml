@@ -1,0 +1,71 @@
+# Planet agent, crude-oil version (adapted from SPEC.md, natural gas).
+# One storage node: US commercial crude stocks (excl. SPR), weekly steps.
+# Values marked (start) are untuned starting values; any change is logged in
+# planet/TRIALS.md and may use calibration or development data only.
+
+periods:
+  calibration: ["1991-01-01", "2008-12-31"]     # physical data only (stocks, flows)
+  development: ["2009-01-01", "2018-12-31"]     # walk-forward, refit each January on past data
+  holdout:     ["2019-01-01", "2024-04-05"]     # LOCKED until the final one-shot run (WP11)
+
+units:
+  # stocks in kbbl and flows in kb/d are converted to "weeks of demand":
+  # value / (trailing 52-week mean of refinery crude input x 7)
+  demand_window_weeks: 52
+  normal_level_years: 5                         # L = trailing 5-year mean stock (weeks of demand)
+
+model:
+  beta: 0.9995                                  # weekly discount (interest is in holding cost)
+  # prior for one "planet"; the ABC calibration keeps the best-fitting draws
+  prior:
+    eps:      [0.3, 6.0]      # elasticity of US net crude demand (runs - imports + exports), log-uniform
+    h0:       [0.0005, 0.004] # holding cost per week, fraction of price (interest + storage fee)
+    h1:       [0.002, 0.05]   # extra marginal cost per week at capacity (convex, above the knee)
+    kappa_lo: [0.55, 0.85]    # tank bottoms, fraction of the normal level L
+    kappa_knee: [1.05, 1.30]  # level where storage starts to get scarce
+    kappa_hi: [1.25, 1.70]    # working capacity, fraction of L
+    rho:      [0.85, 0.999]   # AR(1) of the weekly net-supply shock          (v2: was [0.80, 0.995])
+    sigma:    [0.002, 0.02]   # shock s.d. per week, units of the normal level (v2: was [0.003, 0.03])
+    sigma_obs: [0.0, 0.012]   # measurement noise of weekly stocks             (v2: new)
+    m_scale:  [1.0, 3.0]      # raw seasonal imbalance / observed seasonal mean (v2: new)
+  grid:
+    n_s: 160                  # end-of-week stock grid
+    n_a: 320                  # availability grid
+    n_x: 7                    # Tauchen states for the shock
+    max_cycles: 60            # annual value-iteration cycles
+    tol: 1.0e-7
+
+calibration:
+  n_draws: 1500               # prior draws (v2: was 600)
+  n_keep: 24                  # planets kept (spec 8.1)
+  sim_years: 300
+  moments: [mean, sd, ac4, ac13, ac52, sd_dchg, seas_amp]
+
+curve:
+  n_paths: 400                # per planet and date (start)
+  horizon_weeks: 26
+  contracts: 4                # F1..F4
+
+signal:
+  spreads: ["2_3", "3_4"]     # ln(F2/F3), ln(F3/F4) of the SAME contracts, tracked through rolls
+                              # (F1 is avoided: it changes contract within 4 weeks and is distorted near expiry)
+  horizon_weeks: 4            # target: change in the market spread over the next 4 weeks
+  premium: expanding_shrunk   # premium_k = 0.5 x expanding mean of past gaps (warm-up from 2004, see PRICE_LEDGER)
+  premium_warmup_start: "2004-01-01"
+  residual_var_weeks: 104
+  controls: [us_dev, carry_level, spread_mr, trend_12m]   # B1..B4
+  bootstrap: {block_weeks: 13, n_boot: 2000}
+
+gates:
+  A: {min_t: 1.0, min_positive_years: 7, of_years: 10}   # development 2009-2018
+  B: {max_price_err_frac_sd: 0.05, n_states: 500}
+
+critic:                       # monotone costate network, costate TD (SPEC 7; v2: knots, not cuts)
+  n_knots: 32
+  hidden: [256, 256, 256]
+  batch: 512
+  lr: 3.0e-4
+  steps: 150000              # v2: was 200000
+  tau: 0.01                  # v2: was 0.005 (target update; solver setting, no market data)
+  slope_weight: 1.0
+  value_weight: 0.05

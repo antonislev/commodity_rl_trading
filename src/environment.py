@@ -40,7 +40,16 @@ class CommodityTradingEnv(gym.Env):
         scaled = self.scaler.transform(df[features].values)
         self.features_arr = np.clip(scaled, -config['clip_obs'], config['clip_obs']).astype(np.float32)
         self.close_arr  = df['close'].values.astype(np.float32)
+        # Log returns: signals / forecasting targets.  Simple returns: P&L.
+        # A position w earns w * simple_return; using log returns as P&L
+        # understates every long day by ~sigma^2/2 (WTI: ~9 %/yr) and hands
+        # shorts the same amount as a free gift.
         self.return_arr = df['log_return'].fillna(0).values.astype(np.float32)
+        if 'simple_return' in df.columns:
+            self.pnl_arr = df['simple_return'].fillna(0).values.astype(np.float32)
+        else:
+            self.pnl_arr = np.expm1(self.return_arr).astype(np.float32)
+        self.roll_arr = df['is_roll'].values.astype(bool) if 'is_roll' in df.columns else None
         obs_dim = self.lookback * self.n_features + 5
         self.observation_space = spaces.Box(
             low=-config['clip_obs'], high=config['clip_obs'],
@@ -89,7 +98,9 @@ class CommodityTradingEnv(gym.Env):
         new_pos = old_pos + delta
         cost = self._compute_cost(old_pos, new_pos)
         data_idx = self.start_idx + self.lookback + self.current_step
-        market_ret = float(self.return_arr[min(data_idx, len(self.return_arr)-1)])
+        market_ret = float(self.pnl_arr[min(data_idx, len(self.pnl_arr)-1)])
+        if self.roll_arr is not None and self.roll_arr[min(data_idx, len(self.roll_arr)-1)]:
+            cost += abs(old_pos) * self.config['roll_cost']
         port_ret = old_pos * market_ret - cost
         new_val = self.portfolio_value * (1 + port_ret)
         self.position = new_pos
@@ -109,14 +120,17 @@ class CommodityTradingEnv(gym.Env):
 
     def _compute_cost(self, old_pos, new_pos):
         trade_size = abs(new_pos - old_pos)
-        if trade_size < 1e-6:
-            return 0.0
-        cost = trade_size * (
-            self.config['commission_per_trade'] +
-            self.config['bid_ask_spread'] +
-            self.config['slippage']
-        )
-        if self.current_step % 21 == 0 and abs(new_pos) > 0.01:
+        cost = 0.0
+        if trade_size >= 1e-6:
+            cost = trade_size * (
+                self.config['commission_per_trade'] +
+                self.config['bid_ask_spread'] +
+                self.config['slippage']
+            )
+        # Roll cost: charged in step() on the position held through a real
+        # roll day when the frame has 'is_roll' (see src/data.py); otherwise
+        # the legacy approximation (every 21 steps) applies.
+        if self.roll_arr is None and self.current_step % 21 == 0 and abs(new_pos) > 0.01:
             cost += abs(new_pos) * self.config['roll_cost']
         return float(cost)
 
@@ -231,10 +245,17 @@ class CommodityTradingEnv(gym.Env):
     def _check_termination(self):
         if self.peak_value <= 0:
             return True
+        # Evaluation must cover the whole test window: the drawdown stop is a
+        # training device only (it truncated test episodes, e.g. B&H in 2020).
+        if self.mode != 'train' and not self.config.get('terminate_in_test', False):
+            return False
         return (self.portfolio_value / self.peak_value - 1) < self.config['max_drawdown_limit']
 
     def _get_observation(self):
-        start = self.start_idx + self.current_step
+        # The decision at step t happens at the close of row d = start+lookback+t
+        # (that row's return is realised in this step, and the new position
+        # earns row d+1).  Row d is therefore known and included in the window.
+        start = self.start_idx + self.current_step + 1
         end   = start + self.lookback
         end   = min(end, len(self.features_arr))
         start = max(0, end - self.lookback)
@@ -280,7 +301,9 @@ class CommodityTradingEnv(gym.Env):
         n_days    = len(returns)
         ann_ret   = (1 + total_return) ** (252 / n_days) - 1
         ann_vol   = returns.std() * np.sqrt(252)
-        sharpe    = ann_ret / (ann_vol + 1e-10)
+        # Standard annualised Sharpe (rf = 0): mean / std * sqrt(252).
+        sharpe    = returns.mean() / (returns.std() + 1e-12) * np.sqrt(252)
+        sharpe_cagr = ann_ret / (ann_vol + 1e-10)   # legacy definition (NB06-09)
         peak      = np.maximum.accumulate(values)
         dd        = (values - peak) / (peak + 1e-10)
         max_dd    = dd.min()
@@ -294,6 +317,7 @@ class CommodityTradingEnv(gym.Env):
             'ann_return'    : float(ann_ret),
             'ann_vol'       : float(ann_vol),
             'sharpe'        : float(sharpe),
+            'sharpe_cagr'   : float(sharpe_cagr),
             'max_drawdown'  : float(max_dd),
             'calmar'        : float(calmar),
             'sortino'       : float(sortino),
@@ -326,10 +350,19 @@ class WalkForwardEnvFactory:
             (self.df.index >= split['train_start']) &
             (self.df.index <  split['train_end'])
         ].copy()
-        test_df = self.df[
+        # Prepend lookback+1 training rows as pure history so that *every* test
+        # day is traded: step 0 decides at the close of the last training day
+        # and its position earns the first test day.  (Previously the first
+        # `lookback` test rows only filled the window and ~46 % of each test
+        # period was never evaluated.)
+        n_hist = self.config['lookback_window'] + 1
+        test_rows = self.df[
             (self.df.index >= split['test_start']) &
             (self.df.index <  split['test_end'])
-        ].copy()
+        ]
+        test_df = pd.concat([train_df.iloc[-n_hist:], test_rows]).copy()
+        test_df.attrs['test_start'] = split['test_start']
+        hist_df = train_df.iloc[:-n_hist]   # remaining causal context for test
 
         # Use a local feature list — HMM features are split-specific so we don't
         # mutate self.features.
@@ -347,8 +380,10 @@ class WalkForwardEnvFactory:
                 random_state = self.config.get('hmm_seed', 42),
             ).fit(train_df)
 
-            train_probs = hmm.predict_proba(train_df)   # (T_train, K)
-            test_probs  = hmm.predict_proba(test_df)    # (T_test,  K)
+            # Causal (forward-filtered) probabilities; test is filtered with
+            # the training history as context so its first rows are warm.
+            train_probs = hmm.predict_proba(train_df)                    # (T_train, K)
+            test_probs  = hmm.predict_proba(test_df, context=hist_df)    # (T_test,  K)
 
             for i in range(n_states):
                 col = f'regime_hmm_{i}'
@@ -362,10 +397,9 @@ class WalkForwardEnvFactory:
         train_config = dict(self.config)
         min_test_ep  = len(test_df) - self.config['lookback_window']
         min_train_ep = len(train_df) - self.config['lookback_window']
-        if min_test_ep < self.config['episode_length']:
-            if min_test_ep < 20:
-                return None, None, None
-            test_config['episode_length'] = min_test_ep
+        if min_test_ep < 20:
+            return None, None, None
+        test_config['episode_length'] = min_test_ep   # whole test window, always
         if min_train_ep < self.config['episode_length']:
             train_config['episode_length'] = min_train_ep
         train_env = CommodityTradingEnv(train_df, features_used, train_config, 'train', scaler)
@@ -374,48 +408,3 @@ class WalkForwardEnvFactory:
 
     def n_splits(self):
         return len(self.splits)
-
-
-class BaselineStrategies:
-    @staticmethod
-    def buy_and_hold(env):
-        env.reset(seed=42)
-        while True:
-            _, _, t, tr, _ = env.step(np.array([1.0]))
-            if t or tr: break
-        return env.get_episode_metrics()
-
-    @staticmethod
-    def moving_average_crossover(env, fast='price_to_sma_21', slow='price_to_sma_50'):
-        env.reset(seed=42)
-        while True:
-            idx = min(env.start_idx + env.lookback + env.current_step - 1, len(env.df)-1)
-            fv  = env.df.iloc[idx].get(fast, 0) if fast in env.df.columns else 0
-            sv  = env.df.iloc[idx].get(slow, 0) if slow in env.df.columns else 0
-            pos = 1.0 if fv > sv else -1.0
-            _, _, t, tr, _ = env.step(np.array([pos], dtype=np.float32))
-            if t or tr: break
-        return env.get_episode_metrics()
-
-    @staticmethod
-    def random_agent(env, n_runs=10):
-        all_m = []
-        for s in range(n_runs):
-            env.reset(seed=s)
-            while True:
-                _, _, t, tr, _ = env.step(env.action_space.sample())
-                if t or tr: break
-            all_m.append(env.get_episode_metrics())
-        avg = {k: np.mean([m.get(k, 0) for m in all_m]) for k in all_m[0]}
-        return avg
-
-    @staticmethod
-    def momentum_strategy(env, col='momentum_1m'):
-        env.reset(seed=42)
-        while True:
-            idx = min(env.start_idx + env.lookback + env.current_step - 1, len(env.df)-1)
-            mom = env.df.iloc[idx].get(col, 0) if col in env.df.columns else 0
-            pos = float(np.sign(mom)) if mom != 0 else 0.0
-            _, _, t, tr, _ = env.step(np.array([pos], dtype=np.float32))
-            if t or tr: break
-        return env.get_episode_metrics()

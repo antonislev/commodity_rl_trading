@@ -1,0 +1,6 @@
+GATE A  coef on -z = -0.00167  bootstrap t = -1.26 (OLS t -2.86)  n = 1036 (518 weeks)
+  by year: {2009: np.float64(-0.03814), 2010: np.float64(0.00802), 2011: np.float64(-0.0018), 2012: np.float64(-0.00125), 2013: np.float64(-0.0009), 2014: np.float64(-0.00208), 2015: np.float64(0.00062), 2016: np.float64(-0.00858), 2017: np.float64(3e-05), 2018: np.float64(0.00158)} -> positive 4/10
+  controls: {'const': -0.00313, 'signal': -0.00167, 'us_dev': -0.00074, 'carry_level': -0.14353, 'spread_mr': 0.06053, 'trend_12m': 0.00099, 'is_34': 0.00056}
+  pass rule: t >= 1.0 and >= 7/10 positive years  ->  FAIL
+  2_3: corr(model, market) = +0.45; mean market -0.0072, model -0.0134; |z|>1 share 0.28
+  3_4: corr(model, market) = +0.46; mean market -0.0055, model -0.0127; |z|>1 share 0.24
