@@ -36,6 +36,10 @@ MODEL_COLORS: Dict[str, str] = {
     "buy_hold":     "#8a8984",   # neutral reference
     "bh_voltarget": "#b9b8b3",   # light neutral — vol-managed buy & hold
     "carry_rule":   "#9c5a14",   # brown — term-structure carry rule (real EIA curve)
+    # sim-to-real agents (one blue family; only ever plotted with carry, B&H, TSMOM)
+    "sim2real_sac": "#1c5cab",   # dark blue
+    "sim2real_ppo": "#5fa0ea",   # light blue (direct-labelled: < 3:1 contrast)
+    "sim2real_ens": "#3a7ccb",   # mid blue, drawn dashed
 }
 MODEL_LABELS: Dict[str, str] = {
     "skill_ppo": "Skill-calibrated PPO", "skill_sac": "Skill-calibrated SAC",
@@ -44,6 +48,8 @@ MODEL_LABELS: Dict[str, str] = {
     "vol_momentum": "Vol-targeted momentum", "momentum": "Momentum (1M)",
     "kelly_rule": "Forecast-Kelly rule (no RL)", "buy_hold": "Buy & hold",
     "bh_voltarget": "Vol-targeted buy & hold", "carry_rule": "Carry rule (F1/F2)",
+    "sim2real_sac": "Sim-to-real SAC", "sim2real_ppo": "Sim-to-real PPO",
+    "sim2real_ens": "Sim-to-real ensemble",
 }
 
 INK, INK_2, INK_3 = "#0b0b0b", "#52514e", "#8a8984"
